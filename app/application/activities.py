@@ -203,10 +203,11 @@ class Activities:
     @activity.defn
     def interactive_terminal(self, args):
         if args["operation"] == "probe":
-            return {"interactive_version": 1}
+            return {"interactive_version": 2 if args.get("version") == 2 else 1}
         run_id = args["run_id"]
         if not re.fullmatch(r"interactive-[0-9a-f]{32}", run_id):
             raise ApplicationError("invalid interactive run identity", non_retryable=True)
+        owner = None
         try:
             if args["operation"] == "close":
                 terminal.close_interactive(run_id)
@@ -221,6 +222,23 @@ class Activities:
                 return {}
             if args["operation"] == "resume" and not args.get("session"):
                 return terminal.recover_interactive(run_id)
+            owner = terminal.open_terminal(run_id, "engineer")
+            info = activity.info() if activity.in_activity() else None
+            deadline = float("inf")
+            if info:
+                expires = [since.timestamp() + timeout.total_seconds()
+                           for since, timeout in ((info.started_time, info.start_to_close_timeout),
+                                                  (info.scheduled_time, info.schedule_to_close_timeout)) if timeout]
+                if expires:
+                    deadline = time.monotonic() + min(expires) - time.time()
+
+            def timely():
+                if info and activity.is_cancelled():
+                    raise CancelledError("interactive startup was cancelled")
+                if time.monotonic() >= deadline:
+                    raise launch.ExecutorError("interactive startup passed its activity deadline")
+
+            timely()
             repo = args["repository"]
             path = repo["path"]
             selected = args.get("workspace") or path
@@ -253,6 +271,8 @@ class Activities:
             trust.ensure(path, [adapters.kind_name(adapter)])
             basis = {"workspace": workspace, "repo_path": path, "guard": W.guard(workspace, branch.stdout.strip()),
                      "branch": branch.stdout.strip()}
+            if info:
+                basis.update(terminal_generation=info.activity_id, terminal_pid=os.getpid())
             private = T.Private()
             try:
                 env, settings = agent_env({}), None
@@ -268,16 +288,37 @@ class Activities:
                 prompt = ("Follow repository instructions and match the operator's request. Research and explain from evidence. "
                           f"Use the {skill} skill for read-only architectural judgment. Make focused changes when asked and verify them. "
                           "Report results and gaps briefly. Leave Git staging, commits, merges and pushes to the operator.")
-                session, expires = terminal.open_interactive(run_id, argv, workspace, env, adapter, prompt,
-                                                             args.get("session"), args["timeout_seconds"], private.discard,
-                                                             basis=basis)
+                return terminal.open_interactive(
+                    run_id, argv, workspace, env, adapter, prompt, args.get("session"), args["timeout_seconds"],
+                    private.discard, basis=basis, owner=owner, timely=timely,
+                    profile=(args.get("basis") or {}).get("managed_profile"),
+                    on_exit=(lambda detail: self._interactive_exit(run_id, info.activity_id, detail)) if info else None)
             except BaseException:
                 private.discard()
                 raise
-            return dict(basis, session=session, expires=expires)
         except (repos.Refused, W.GitError, OSError, TimeoutError, launch.ExecutorError, adapters.Refused,
                 subprocess.SubprocessError) as exc:
             raise ApplicationError(str(exc), type="InteractiveRefusal", non_retryable=True) from None
+        finally:
+            if owner is not None:
+                terminal.release_interactive_start(owner)
+
+    def _interactive_exit(self, run_id, generation, detail):
+        async def report():
+            try:
+                await self._workflow_client.get_workflow_handle(run_id).signal(
+                    "terminal_lost", args=[generation, detail], rpc_timeout=runs.READ)
+            except Exception as exc:  # noqa: BLE001 - the worker must still release the terminal
+                print(f"Interactive terminal exit could not reach {run_id}: {type(exc).__name__}",
+                      file=sys.stderr, flush=True)
+
+        if self._workflow_loop is not None and not self._workflow_loop.is_closed():
+            pending = report()
+            try:
+                asyncio.run_coroutine_threadsafe(pending, self._workflow_loop)
+            except RuntimeError:
+                pending.close()
+                print(f"Interactive terminal exited while the worker stopped: {run_id}", file=sys.stderr, flush=True)
 
     def client(self):
         if not self._resolved:

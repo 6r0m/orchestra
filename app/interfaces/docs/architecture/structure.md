@@ -64,6 +64,9 @@ Settings exposes the per-turn cap in hours and a profile's
 optional provider; the application settings owner stores their validated values for new runs.
 Its Needs attention list also projects a waiting vendor dialog from the active turn's local
 hook events — Claude's; Codex reports none — and the workflow still owns actual stops and their answers.
+An Interactive session goes to the same group when the workflow records an interruption or the stack
+observes that its target worker stopped or changed. The list uses the shared stack reading for worker
+health.
 At a stop that takes guidance, the run's view also carries what the role the operator talked with last
 answered them in its terminal since its turn (`role_reply`), read from each role's newest turn's hook events by
 its kind (`adapters.reply`): a reply, in the role's own session, to words the operator typed — never its turn's

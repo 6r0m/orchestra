@@ -42,9 +42,12 @@ WINDOWS = sys.platform.startswith("win")
 FAKE = os.path.join(HERE, "fake_cli.py")
 
 
-def install_fakes(directory):
+def install_fakes(directory, managed_pi=False):
     # Each program a kind runs, as `fake_cli.py` plays it.
-    for program, plays in (("claude", "claude"), ("codex", "codex"), (stand_in.PROGRAM, "stand-in")):
+    commands = [("claude", "claude"), ("codex", "codex"), (stand_in.PROGRAM, "stand-in")]
+    if managed_pi:
+        commands.append(("pi-sot", "pi"))
+    for program, plays in commands:
         if WINDOWS:
             with open(os.path.join(directory, program + ".cmd"), "w", encoding="utf-8") as fh:
                 fh.write('@"%s" "%s" %s %%*\r\n' % (sys.executable, FAKE, plays))

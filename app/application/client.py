@@ -215,8 +215,20 @@ def view(listed, status, health):
     state = (status or {}).get("state") or {}
     stop = (status or {}).get("stop")
     closed = listed["execution"] not in (None, "RUNNING")
+    interactive = state.get("mode") == "interactive" or listed.get("mode") == "interactive"
+    session_status = state.get("status")
+    detail = state.get("detail")
+    stack_hosts = {row["queue"]: row["host"] for row in health["queues"]}
+    target = stack_hosts.get((status or {}).get("queue"))
+    if interactive and not closed and session_status == "LIVE" and target:
+        component = next((part for part in health.get("components", []) if part["name"] == target), {})
+        worker, owner = component.get("pid"), state.get("terminal_pid")
+        if health["hosts"].get(target) == "down" or (worker and owner and worker != owner):
+            session_status, detail = "INTERRUPTED", "The session worker stopped or changed. Resume to reopen the terminal."
     if closed:
         kind = "closed"
+    elif interactive and session_status == "INTERRUPTED":
+        kind = "waiting"
     elif state.get("status") == "STOPPING":
         kind = "stopping"
     elif stop:
@@ -224,22 +236,20 @@ def view(listed, status, health):
     else:
         kind = "running"
     working = {} if closed or stop else (state.get("current") or {})
-    interactive = state.get("mode") == "interactive" or listed.get("mode") == "interactive"
     if interactive and not closed:
         working = dict(role="engineer", stage="interactive")
     repo_path = state.get("repo_path")
     if repo_path:
         repo_path = repos.wsl_path(repo_path) or repo_path
-    stack_hosts = {row["queue"]: row["host"] for row in health["queues"]}
     needed = [queue for queue in (listed.get("task_queue"), (status or {}).get("queue")) if queue in stack_hosts]
     draining = {part["name"] for part in health.get("components", []) if part["state"] == "draining"}
     return {"run_id": listed["run_id"], "execution": listed["execution"], "started": listed["started"],
-            **({"mode": "interactive", "workspace": state.get("workspace"), "detail": state.get("detail"),
+            **({"mode": "interactive", "workspace": state.get("workspace"), "detail": detail,
                 "can_resume": state.get("can_resume", False), "skill": state.get("skill")} if interactive else {}),
             "closed": listed["closed"], "goal": state.get("task"), "repo": state.get("repo"), "repo_path": repo_path,
             **({"short_name": state["short_name"]} if state.get("short_name") else {}),
             "host": state.get("target"), "worktree": state.get("worktree_path"), "state": kind,
-            "status": state.get("status"), "phase": state.get("phase"), "round": state.get("round"),
+            "status": session_status, "phase": state.get("phase"), "round": state.get("round"),
             "episode": state.get("episode"), "stage": working.get("stage"), "role": working.get("role"),
             "flow": state.get("flow"), "step": state.get("step"),
             "since": stop.get("since") if stop else working.get("since"),
@@ -274,11 +284,11 @@ async def start_interactive(client, repo, workspace, request_id, title=None, *,
         raise Refusal("this request already started a different interactive session")
     await preflight(client, queues(workflow_queue, queue))
     try:
-        capability = await _worktree_view(client, {"interactive_probe": 1, "queue": queue}, "interactive-probe",
+        capability = await _worktree_view(client, {"interactive_probe": 2, "queue": queue}, "interactive-probe",
                                           workflow_queue, timeout=datetime.timedelta(seconds=15))
     except WorkflowFailureError as exc:
         raise Refusal("reload the workflow and target workers before starting an interactive session") from exc
-    if capability != {"interactive_version": 1}:
+    if capability != {"interactive_version": 2}:
         raise Refusal("reload the workflow and target workers before starting an interactive session")
     args = {**requested, "queue": queue, "role": S.role_profile(settings, "engineer"), "skill": "architect",
             "timeout_seconds": settings["timeout_seconds"]}

@@ -41,13 +41,23 @@ class PiContract(unittest.TestCase):
         self.assertEqual(readonly[readonly.index("--tools") + 1], "read,grep,find,ls")
 
     def test_a_fresh_interactive_session_lets_pi_allocate_its_identity(self):
-        role = {"launcher": "pi-sot", "workspace_access": "write"}
+        role = {"launcher": "pi", "workspace_access": "write"}
         fresh, _ = self.pi.command(role, None)
         argv, _ = self.pi.interactive(fresh, "Operator-led work", "events", None)
         self.assertIsNone(self.pi.session_in(argv))
         resumed, _ = self.pi.command(role, "/session.jsonl")
         argv, _ = self.pi.interactive(resumed, "Operator-led work", "events", None)
         self.assertEqual(self.pi.session_in(argv), "/session.jsonl")
+
+    def test_a_managed_resume_requires_the_recorded_profile_and_selects_it_before_native_flags(self):
+        from app.agents.adapters import Refused
+        role = {"launcher": "pi-sot", "workspace_access": "write"}
+        resumed, _ = self.pi.command(role, "/session.jsonl")
+        with self.assertRaisesRegex(Refused, "profile was not recorded"):
+            self.pi.interactive(resumed, "Operator-led work", "events", None)
+        argv, env = self.pi.interactive(resumed, "Operator-led work", "events", None, profile="original-route")
+        self.assertEqual(argv[:4], ["pi-sot", "--profile", "original-route", "--tui-mode"])
+        self.assertEqual(env["ORCHESTRA_PI_MANAGED"], "original-route")
 
     def test_project_trust_is_never_overridden_by_either_role(self):
         for access in ("read", "write"):
@@ -216,6 +226,27 @@ const ctx = {sessionManager: {getSessionId: () => 's', getSessionFile: () => pro
                                    "EXPECTED_SESSION": expected or "", "SESSION_FILE": expected or "/s.jsonl",
                                    "PI_TEST_VERSION": version, **(environ or {})},
                               capture_output=True, text=True, timeout=15)
+
+    def test_managed_interactive_cancels_native_replacement_and_reports_the_actual_profile(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = {"ORCHESTRA_PI_INTERACTIVE_PROMPT": "Operator-led work", "ORCHESTRA_PI_MANAGED": "original-route",
+                   "PI_CODING_AGENT_DIR": os.path.join(folder, "profiles", "original-route")}
+            result = self.run_bridge("""
+ctx.ui = {notify: () => {}};
+for (const reason of ['new', 'resume']) {
+  if (!events.session_before_switch({reason}, ctx)?.cancel) process.exit(8);
+}
+for (const position of ['before', 'at']) {
+  if (!events.session_before_fork({position}, ctx)?.cancel) process.exit(9);
+}
+events.session_start({}, ctx);
+""", folder, environ=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(terminal._events(os.path.join(folder, "events"))[0]["managed_profile"], "original-route")
+            wrong = self.run_bridge("events.session_start({}, ctx);", folder,
+                                    environ=dict(env, ORCHESTRA_PI_MANAGED="other-route"))
+            self.assertNotEqual(wrong.returncode, 0)
+            self.assertIn("managed Pi profile", wrong.stderr)
 
     def test_multiline_prompt_survives_a_launcher_that_passes_only_its_first_line(self):
         pi = adapters.load("pi")

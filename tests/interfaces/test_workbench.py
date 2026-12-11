@@ -699,6 +699,21 @@ class View(unittest.TestCase):
                          ("interactive", "/repo/checkout", None))
         self.assertEqual(view["role"], "engineer")
 
+    def test_interrupted_interactive_sessions_enter_the_existing_attention_group(self):
+        execution = dict(self.listed(), mode="interactive")
+        status = {"state": {"mode": "interactive", "target": "windows", "status": "INTERRUPTED", "can_resume": True},
+                  "queue": "target:windows:local"}
+        view = runs.view(execution, status, self.READING)
+        self.assertEqual((view["state"], view["status"], view["can_resume"]), ("waiting", "INTERRUPTED", True))
+
+    def test_a_live_interactive_session_enters_attention_if_its_worker_was_replaced(self):
+        execution = dict(self.listed(), mode="interactive")
+        status = {"state": {"mode": "interactive", "target": "windows", "status": "LIVE", "terminal_pid": 123},
+                  "queue": "target:windows:local"}
+        reading = dict(self.READING, components=[{"name": "windows", "pid": 456, "state": "up"}])
+        view = runs.view(execution, status, reading)
+        self.assertEqual((view["state"], view["status"]), ("waiting", "INTERRUPTED"))
+
     def test_sidebar_can_distinguish_repositories_with_the_same_name(self):
         for path, shown in ((r"E:\one\cache", "/mnt/e/one/cache"), ("/other/cache", "/other/cache")):
             status = {"state": {"repo": "cache", "repo_path": path, "worktree_path": "/worktrees/run"}}

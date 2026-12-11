@@ -15,6 +15,7 @@ export default function (pi) {
   const inputToken = process.env.ORCHESTRA_PI_INPUT_TOKEN;
   const partsFile = process.env.ORCHESTRA_PI_PARTS_FILE;
   const interactive = process.env.ORCHESTRA_PI_INTERACTIVE_PROMPT;
+  const managed = process.env.ORCHESTRA_PI_MANAGED;
   let controllerPrompt = null;
   let contract = null;
   let requestParts = [];
@@ -69,6 +70,14 @@ export default function (pi) {
       content: missing.join("\n"), timestamp: 0}, ...messages]};
   });
   pi.registerFlag("orchestra-resume-session", {type: "string", description: "The exact session the controller resumes"});
+  if (interactive) {
+    const keepConversation = (_event, ctx) => {
+      ctx.ui?.notify("Use Workbench New run or Resume to choose a conversation.", "warning");
+      return {cancel: true};
+    };
+    pi.on("session_before_switch", keepConversation);
+    pi.on("session_before_fork", keepConversation);
+  }
   function emit(hook, ctx, fields = {}) {
     const file = process.env.ORCHESTRA_TURN_EVENTS;
     if (!file) return;
@@ -83,8 +92,19 @@ export default function (pi) {
   }
   pi.on("session_start", (_event, ctx) => {
     const expected = pi.getFlag("orchestra-resume-session");
+    let fields = {};
+    if (interactive && managed !== undefined) {
+      const directory = path.resolve(process.env.PI_CODING_AGENT_DIR || ".");
+      const profile = path.basename(directory);
+      if (path.basename(path.dirname(directory)) !== "profiles" || !/^[a-z][a-z0-9-]*$/.test(profile)
+          || (managed && profile !== managed)) {
+        process.stderr.write("Pi did not confirm the requested managed Pi profile\n");
+        process.exit(1);
+      }
+      fields = {managed_profile: profile};
+    }
     if (!expected) {
-      if (interactive) emit("SessionStart", ctx);
+      if (interactive) emit("SessionStart", ctx, fields);
       return;
     }
     try {
@@ -107,7 +127,7 @@ export default function (pi) {
       // Pi initializes an empty explicit file; that cannot resume a conversation Orchestra already completed.
       if (!ctx.sessionManager.getEntries().some(entry => entry.type === "message" && entry.message?.role === "assistant"))
         throw new Error("empty conversation");
-      if (interactive) emit("SessionStart", ctx);
+      if (interactive) emit("SessionStart", ctx, fields);
     } catch {
       process.stderr.write("Pi cannot validate the exact session before work\n");
       process.exit(1);

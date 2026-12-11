@@ -1,6 +1,6 @@
 # Interactive engineer session
 
-**Status** · IMPLEMENTED · LIVE PI ENGINEER VERIFIED\
+**Status** · IMPLEMENTED · LIFECYCLE REVIEW VERIFIED\
 **Scope** · Workbench start and session controls, Temporal lifecycle, execution workspace, and native agent session  
 **Stable documentation** · [Orchestra architecture](../docs/architecture/structure.md) and [operator guide](../docs/using.md)
 
@@ -156,3 +156,11 @@ The operator can start, direct, reconnect, resume and close an agent through the
 - Concurrent replay on a Windows-backed WSL path exposed missing and reordered record bytes while the in-memory PTY output was intact. The record writer keeps its offset across writes and resumes at EOF when reopened. The regression compares every emitted byte while another thread reads the file.
 - The Windows browser cache failure reproduced with equal clocks in two cache clients. The retention order now advances within the existing IndexedDB transaction. A disconnected browser only leaves a disconnect message in the Workbench log.
 - Final regression gates passed `make test` on WSL with 1,044 tests and `powershell -NoProfile -ExecutionPolicy Bypass -File run-tests.ps1` on Windows with 805 tests. The Windows suite included the real-browser cache probe and the shared-checkout session test.
+
+### Lifecycle review follow-up
+
+- The late-start regression pauses real workspace validation, completes Close, and then releases startup. The launch attempt is refused. A separate case gives an expired activity a fresh local terminal owner to prove its deadline still fences launch.
+- Pi cancels native conversation replacement. Scripted Claude and Codex session-start events exercise detection, termination, and exact Resume. Their authenticated native behavior remains unverified.
+- The managed Pi fixture changes the launcher's active default after startup and proves Resume passes the original profile selector. The installed Pi 1.8.0 browser smoke canceled `/new`, resumed a seeded native session under the same profile and conversation identity, and closed it without a model request.
+- Interrupted sessions use the existing Needs attention group. Tests exercise natural exit, a reported native identity change, and replacement of the owning worker. The automated replay corpus is the compatibility control.
+- `make test` passed all 1,051 WSL tests. The Windows host suite ran 812 tests, with one Edge teardown timeout after the browser assertions passed. The same browser case passed in isolation. The installed Pi test used a disposable native session store and made no model requests.

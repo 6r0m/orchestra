@@ -72,6 +72,13 @@ process tree is gone. Close and Resume give containment a bounded interval to se
 that the prior tree could not be verified. Interactive keeps a bounded diagnostic tail in memory and
 uses the existing record for replay. The operator provides the first command in the terminal.
 
+Startup retains its terminal owner through workspace validation and checks cancellation and the
+activity deadline before it launches. Close removes that owner under the launch lock. Pi cancels
+native replacement hooks and reports the selected managed profile at startup. Resume requires the
+recorded profile and verifies the launcher's selection. Claude Code and Codex session-start events
+are checked against the captured identity. An observed replacement stops the terminal before its
+next output or input is relayed.
+
 Through the run's settings snapshot: `nodes` appends an optional operator prompt addition for
 each role after the normal budget when extended rounds remain, and at the final budgeted
 iteration. The code-owned reflection and handoff instructions remain in force when an addition

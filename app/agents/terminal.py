@@ -168,6 +168,9 @@ class _Agent:
         self.ended = False
         self.expiry_timer = None
         self.cleanup = cleanup
+        self.interactive_exit = None
+        self.verify_conversation = None
+        self.conversation_changed = False
         self.pump = threading.Thread(target=self._pump, args=(terminal,), daemon=True)
         self.pump.start()
 
@@ -175,6 +178,17 @@ class _Agent:
         while True:
             data = self.proc.stdout.read1(65536) if hasattr(self.proc.stdout, "read1") else self.proc.stdout.read(4096)
             if not data:
+                break
+            if self.verify_conversation and not self.verify_conversation():
+                self.conversation_changed = True
+                try:
+                    self.end()
+                except (launch.ExecutorError, OSError, subprocess.SubprocessError) as exc:
+                    if self.interactive_exit:
+                        self.interactive_exit("The CLI left the managed conversation and its process exit could not be verified.")
+                    print(f"Interactive terminal cleanup for {terminal.run_id}: {exc}", file=sys.stderr, flush=True)
+                    self.proc.stdout.close()
+                    return
                 break
             self.output += data
             if self.tail_only and len(self.output) > HELD_TAIL:
@@ -187,6 +201,8 @@ class _Agent:
         terminal.agent_gone(self)
 
     def write(self, data):
+        if self.verify_conversation and not self.verify_conversation():
+            return
         try:
             self.proc.stdin.write(data)
             self.proc.stdin.flush()
@@ -331,12 +347,16 @@ class Terminal:
 
     def agent_gone(self, agent):
         """That agent's process ended by itself: it leaves the terminal, which stops being live."""
-        if self.agent is agent:
+        current = self.agent is agent
+        if current:
             self.agent = None
         try:
             agent.end()
         finally:
             self.announce()
+            if current and getattr(agent, "interactive_exit", None):
+                agent.interactive_exit("The CLI left the managed conversation. Resume to reopen it."
+                                       if agent.conversation_changed else "The session terminal exited. Resume or close it.")
 
     def close(self):
         try:
@@ -396,14 +416,19 @@ def end_agent(run_id, role):
         terminal.end_agent()
 
 
-def open_interactive(run_id, argv, workspace, env, adapter, prompt, resume, timeout, cleanup, basis=None):
+def open_interactive(run_id, argv, workspace, env, adapter, prompt, resume, timeout, cleanup, basis=None, *,
+                     owner=None, timely=None, profile=None, on_exit=None):
     """Hand a ready native conversation to the worker's terminal registry."""
-    term = open_terminal(run_id, "engineer")
+    term = owner if owner is not None else open_terminal(run_id, "engineer")
     name = "orchestra-" + run_id
     with term.interactive_lock:
+        if get(run_id, "engineer") is not term:
+            raise launch.ExecutorError("the interactive session was closed during startup")
+        if timely:
+            timely()
         if term.live() and term.conversation and resume in (None, term.conversation):
             cleanup()
-            return term.conversation, term.expiry
+            return dict(term.interactive_basis, session=term.conversation, expires=term.expiry)
         launch.wait_interactive_tree_exit(name)
         events = os.path.join(run_dir(run_id), "session-start.events")
         try:
@@ -411,22 +436,34 @@ def open_interactive(run_id, argv, workspace, env, adapter, prompt, resume, time
         except FileNotFoundError:
             pass
         argv, extra = adapter.interactive(argv, prompt, events,
-                                          lambda label, source, events="-": sink(events, label, source))
+                                          lambda label, source, events="-": sink(events, label, source),
+                                          **({"profile": profile} if profile is not None else {}))
         term.interactive_basis = None
         term.conversation = None
+        if timely:
+            timely()
         agent = term.start(argv, workspace, dict(env, **extra, **{TURN_EVENTS: events}), name=name, cleanup=cleanup)
         try:
             deadline = time.monotonic() + min(BEGIN_SECONDS, timeout)
             while time.monotonic() < deadline and agent.returncode() is None:
+                if timely:
+                    timely()
                 for event in _events(events):
                     if event.get("_hook") != "SessionStart":
                         continue
                     identity = event.get("session_file") or event.get("session_id")
                     if not isinstance(identity, str) or not identity or (resume and resume != identity):
                         raise launch.ExecutorError("the CLI did not confirm the requested native conversation")
-                    term.interactive_basis = basis
+                    term.interactive_basis = dict(basis or {})
+                    if hasattr(adapter, "interactive_metadata"):
+                        term.interactive_basis.update(adapter.interactive_metadata(event, extra))
                     term.conversation = identity
                     term.expiry = time.time() + timeout
+                    agent.interactive_exit = on_exit
+                    if not getattr(adapter, "BLOCKS_INTERACTIVE_SWITCH", False):
+                        agent.verify_conversation = _watch_conversation(events, identity)
+                        if not agent.verify_conversation():
+                            raise launch.ExecutorError("the CLI left the managed conversation during startup")
 
                     def expire():
                         with term.interactive_lock:
@@ -437,13 +474,42 @@ def open_interactive(run_id, argv, workspace, env, adapter, prompt, resume, time
                     timer.daemon = True
                     agent.expiry_timer = timer
                     timer.start()
-                    return identity, term.expiry
+                    if on_exit and not term.live():
+                        on_exit("The session terminal exited. Resume or close it.")
+                    return dict(term.interactive_basis, session=identity, expires=term.expiry)
                 _activity_tick("interactive-start")
                 time.sleep(0.2)
             raise launch.ExecutorError("the CLI did not confirm interactive startup; see its terminal")
         except BaseException:
             term.end_agent()
             raise
+
+
+def _watch_conversation(events, identity):
+    previous_size = None
+
+    def unchanged():
+        nonlocal previous_size
+        try:
+            size = os.path.getsize(events)
+            if size == previous_size:
+                return True
+            recent = _events(events)
+        except OSError:
+            return False
+        starts = [event for event in recent if event.get("_hook") == "SessionStart"]
+        if not starts or any(event.get("session_id") != identity for event in starts):
+            return False
+        previous_size = size
+        return True
+
+    return unchanged
+
+
+def release_interactive_start(owner):
+    with owner.interactive_lock:
+        if owner.agent is None and owner.conversation is None and get(owner.run_id, "engineer") is owner:
+            close_run(owner.run_id)
 
 
 def recover_interactive(run_id):

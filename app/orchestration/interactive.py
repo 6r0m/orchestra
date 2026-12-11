@@ -12,6 +12,8 @@ class InteractiveRun:
         self.state = {}
         self.queue = None
         self.request = None
+        self.generation = None
+        self.early_exit = {}
 
     @workflow.run
     async def run(self, start):
@@ -40,21 +42,35 @@ class InteractiveRun:
                 expires = result["expires"]
                 if basis is None:
                     basis = {key: result[key] for key in ("workspace", "guard", "branch")}
+                    if "managed_profile" in result:
+                        basis["managed_profile"] = result["managed_profile"]
+                self.generation = result.get("terminal_generation")
                 self.state.update(status="LIVE", workspace=result["workspace"],
-                                  repo_path=result["repo_path"], can_resume=True)
+                                  repo_path=result["repo_path"], can_resume=True, terminal_pid=result.get("terminal_pid"))
+                if self.generation in self.early_exit:
+                    self.terminal_lost(self.generation, self.early_exit[self.generation])
             except ActivityError as exc:
                 cause = exc.cause
                 refused = isinstance(cause, ApplicationError) and cause.type == "InteractiveRefusal"
                 self.state.update(status="INTERRUPTED", detail=str(cause or exc),
                                   can_resume=bool(session) or (operation == "start" and not refused))
-            if self.request is None and expires is not None:
+            self.early_exit.clear()
+            if self.request is None and expires is not None and self.state["status"] == "LIVE":
                 remaining = max(0, expires - workflow.now().timestamp())
                 try:
-                    await workflow.wait_condition(lambda: self.request is not None, timeout=timedelta(seconds=remaining))
+                    await workflow.wait_condition(lambda: self.request is not None or self.state["status"] == "INTERRUPTED",
+                                                  timeout=timedelta(seconds=remaining))
                 except TimeoutError:
                     self.state.update(status="INTERRUPTED", detail="The session reached its time limit. Resume or close it.")
             await workflow.wait_condition(lambda: self.request is not None)
             operation, self.request = self.request, None
+
+    @workflow.signal
+    def terminal_lost(self, generation, detail):
+        if self.state.get("status") == "STARTING":
+            self.early_exit[generation] = detail
+        elif self.state.get("status") == "LIVE" and generation == self.generation:
+            self.state.update(status="INTERRUPTED", detail=detail)
 
     @workflow.update
     def control(self, action):

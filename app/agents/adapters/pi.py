@@ -6,6 +6,8 @@ import re
 import sys
 import uuid
 
+from . import Refused
+
 NAME = "Pi"
 EXECUTABLE = "pi"
 ACCESS = ("read", "write")
@@ -19,11 +21,13 @@ OPTIONS = ("model", "effort", "provider", "launcher")
 # Pi separates a skill's name from its arguments at a literal space, including multiline arguments.
 SKILL = "/skill:{name} "
 SESSION_MARKERS = ("ORCHESTRA_PI_PROMPT_FILE", "ORCHESTRA_PI_INPUT_TOKEN", "ORCHESTRA_PI_PARTS_FILE",
-                   "ORCHESTRA_PI_INTERACTIVE_PROMPT")
+                   "ORCHESTRA_PI_INTERACTIVE_PROMPT", "ORCHESTRA_PI_MANAGED")
 SESSION_MARKER_PREFIXES = ()
 LOST_SESSION = ("pi session not found before work",)
 OLD_BRAIN = None
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]*")
+PROFILE = re.compile(r"[a-z][a-z0-9-]*")
+BLOCKS_INTERACTIVE_SWITCH = True
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pi_events.mjs")
 
 
@@ -78,11 +82,28 @@ def wire(argv, events, sink):
     return list(argv) + ["--extension", BRIDGE]
 
 
-def interactive(argv, prompt, events, sink):
+def interactive(argv, prompt, events, sink, profile=None):
+    env = {"ORCHESTRA_PI_INTERACTIVE_PROMPT": prompt}
+    if os.path.splitext(os.path.basename(argv[0]))[0].lower() == "pi-sot":
+        if "--session" in argv:
+            if not isinstance(profile, str) or not PROFILE.fullmatch(profile):
+                raise Refused("the original managed Pi profile was not recorded; start a new session")
+            argv = [argv[0], "--profile", profile, *argv[1:]]
+        env["ORCHESTRA_PI_MANAGED"] = profile or ""
     if "--session-id" in argv:
         start = argv.index("--session-id")
         argv = argv[:start] + argv[start + 2:]
-    return wire(argv, events, sink), {"ORCHESTRA_PI_INTERACTIVE_PROMPT": prompt}
+    return wire(argv, events, sink), env
+
+
+def interactive_metadata(event, env):
+    expected = env.get("ORCHESTRA_PI_MANAGED")
+    if expected is None:
+        return {}
+    actual = event.get("managed_profile")
+    if not isinstance(actual, str) or not PROFILE.fullmatch(actual) or (expected and expected != actual):
+        raise Refused("the CLI did not confirm the requested managed Pi profile")
+    return {"managed_profile": actual}
 
 
 def prompt_input(_prompt, files):

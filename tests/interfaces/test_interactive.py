@@ -2,9 +2,12 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+import datetime
 import asyncio
 import os
 from pathlib import Path
+from types import SimpleNamespace
+import threading
 import time
 import uuid
 from unittest.mock import patch
@@ -22,24 +25,77 @@ import temporal_env as E
 
 
 class Conversations(Repo):
+    def test_expired_start_cannot_launch_with_a_fresh_local_owner(self):
+        run_id = "interactive-" + uuid.uuid4().hex
+        utc = datetime.datetime.now(datetime.timezone.utc)
+        expired = SimpleNamespace(started_time=utc - datetime.timedelta(seconds=126), scheduled_time=utc,
+                                  start_to_close_timeout=datetime.timedelta(seconds=125), schedule_to_close_timeout=None)
+        host = activities.Activities()
+        with (patch.object(activity, "in_activity", return_value=True), patch.object(activity, "info", return_value=expired),
+              patch.object(activity, "is_cancelled", return_value=False), patch.object(activities.W, "git") as workspace):
+            with self.assertRaisesRegex(ApplicationError, "passed its activity deadline"):
+                host.interactive_terminal({"operation": "start", "run_id": run_id})
+        workspace.assert_not_called()
+        self.assertIsNone(terminal.get(run_id, "engineer"))
+
+    def test_close_fences_a_start_paused_before_terminal_launch(self):
+        run_id = "interactive-" + uuid.uuid4().hex
+        skill = Path(self.repo) / ".claude" / "skills" / "architect"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("# Architect fixture\n", encoding="utf-8")
+        host = activities.Activities()
+        args = {"operation": "start", "run_id": run_id, "repository": {"path": self.repo, "target": TARGET},
+                "role": {"kind": "claude-code", "workspace_access": "write"}, "skill": "architect", "timeout_seconds": 60}
+        waiting, release = threading.Event(), threading.Event()
+        git_call = activities.W.git
+
+        def delayed(*argv, **kwargs):
+            if argv[1:] == ("rev-parse", "--show-toplevel"):
+                waiting.set()
+                if not release.wait(10):
+                    raise AssertionError("the test did not release workspace validation")
+            return git_call(*argv, **kwargs)
+
+        self.addCleanup(terminal.close_run, run_id)
+        with (patch.object(activities.W, "git", side_effect=delayed), patch.object(trust, "ensure"),
+              patch.object(host, "which", return_value="claude"),
+              patch.object(terminal.Terminal, "start", side_effect=AssertionError("an agent launched after Close")) as launch,
+              ThreadPoolExecutor(max_workers=1) as pool):
+            startup = pool.submit(host.interactive_terminal, args)
+            try:
+                self.assertTrue(waiting.wait(5))
+                self.assertEqual(host.interactive_terminal(dict(args, operation="close")), {})
+            finally:
+                release.set()
+            with self.assertRaisesRegex(ApplicationError, "closed"):
+                startup.result(timeout=10)
+            launch.assert_not_called()
+
     def test_two_conversations_share_one_checkout_and_resume_by_identity(self):
         self.exercise("claude-engineer", lose_startup_completion=True)
 
     def test_codex_starts_neutrally_and_resumes_by_thread(self):
         self.exercise("codex-engineer", linked=True)
 
-    def exercise(self, profile, linked=False, lose_startup_completion=False):
+    def test_managed_pi_resume_keeps_the_profile_after_the_launcher_default_changes(self):
+        self.exercise("fixture-pi-engineer", managed=True)
+
+    def exercise(self, profile, linked=False, lose_startup_completion=False, managed=False):
         fixture = Path(self.tmp)
         workspace = str(fixture / "operator-worktree") if linked else self.repo
         if linked:
             git(self.repo, "worktree", "add", "-b", "operator-workspace", workspace)
         (fixture / "bin").mkdir()
-        install_fakes(str(fixture / "bin"))
+        install_fakes(str(fixture / "bin"), managed_pi=managed)
         for kind in (".claude", ".agents"):
             skill = Path(workspace) / kind / "skills" / "architect"
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("# Architect fixture\n", encoding="utf-8")
         settings = dict(E.SETTINGS, roles=dict(E.SETTINGS["roles"]))
+        active_profile = fixture / "active-profile"
+        if managed:
+            active_profile.write_text("original-route", encoding="utf-8")
+            settings["agents"] = dict(settings["agents"], **{profile: {"kind": "pi", "launcher": "pi-sot"}})
         settings["targets"] = dict(settings["targets"], **{
             TARGET: dict(settings["targets"][TARGET], host="interactive-" + uuid.uuid4().hex[:8])})
         settings["roles"]["engineer"] = dict(settings["roles"]["engineer"], agent=profile)
@@ -119,7 +175,7 @@ class Conversations(Repo):
                 "id": "fixture/repo", "target": TARGET, "path": runs.repos.wsl_path(self.repo)})
         with (routing, E.env().auto_time_skipping_disabled(), patch.object(trust, "ensure"),
               patch.dict(os.environ, PATH=str(fixture / "bin") + os.pathsep + os.environ["PATH"],
-                         CODEX_HOME=str(fixture / "codex"))):
+                         CODEX_HOME=str(fixture / "codex"), FIXTURE_PI_PROFILE=str(active_profile))):
             request_id = uuid.uuid4().hex
             first = start(request_id)
             self.assertEqual(E.run(runs.started(client, first))["queue"], policy.queue(settings, TARGET))
@@ -155,7 +211,15 @@ class Conversations(Repo):
             self.assertTrue({first, second} <= {each["run_id"] for each in listed["runs"]})
 
             session = a.conversation
-            a.end_agent()
+            if managed:
+                active_profile.write_text("different-route", encoding="utf-8")
+                a.type(b"^")
+            else:
+                a.type(b"~")
+            wait(lambda: state(first)["status"] == "INTERRUPTED")
+            self.assertIn("session terminal exited" if managed else "left the managed conversation", state(first)["detail"])
+            self.assertFalse(a.live())
+            self.assertNotIn(b"native conversation changed", Path(a.path).read_bytes())
             with ThreadPoolExecutor(max_workers=2) as controls:
                 resume = [controls.submit(request, "POST", "/api/runs/" + first + "/resume-session", {}, at=at)
                           for _ in range(2)]
@@ -163,6 +227,8 @@ class Conversations(Repo):
             self.assertIn(200, codes)
             self.assertLessEqual(codes, {200, 400})
             wait(lambda: a.live() and a.conversation == session)
+            if managed:
+                self.assertEqual(a.interactive_basis["managed_profile"], "original-route")
             resumed = a.agent
             self.assertEqual(request("POST", "/api/runs/" + first + "/resume-session", {}, at=at)[0], 200)
             wait(lambda: live(first))
@@ -176,6 +242,9 @@ class Conversations(Repo):
             self.assertTrue(b.live())
             b.type(b"still open")
             output(b, b"still open")
+            b.type(b"^")
+            wait(lambda: state(second)["status"] == "INTERRUPTED")
+            self.assertIn("session terminal exited", state(second)["detail"])
             request("POST", "/api/runs/" + second + "/close-session", {}, at=at)
             wait(lambda: not b.live())
             wait(lambda: request("GET", "/api/runs/" + second, at=at)[1]["state"]["status"] == "CLOSED")

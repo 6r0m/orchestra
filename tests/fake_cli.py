@@ -226,16 +226,29 @@ def codex_hold(argv):
 def main():
     brain, argv = sys.argv[1], sys.argv[2:]
     hooks = settings_hooks(argv) if brain == "claude" else codex_hooks(argv) if brain == "codex" else {}
-    if "SessionStart" in hooks:
+    if "SessionStart" in hooks or brain == "pi":
         raw_input_mode()
         if brain == "claude":
             flag = "--session-id" if "--session-id" in argv else "--resume"
             claude_emit(hooks, "SessionStart", {"session_id": argv[argv.index(flag) + 1]})
-        else:
+        elif brain == "codex":
             session = argv[1] if argv[0] == "resume" else str(uuid.uuid4())
             codex_emit(hooks, "SessionStart", {"session_id": session})
+        else:
+            with open(os.environ["FIXTURE_PI_PROFILE"], encoding="utf-8") as active:
+                profile = argv[1] if argv[:1] == ["--profile"] else active.read()
+            session = argv[argv.index("--session") + 1] if "--session" in argv else str(uuid.uuid4()) + ".jsonl"
+            with open(os.environ["ORCHESTRA_TURN_EVENTS"], "a", encoding="utf-8") as events:
+                events.write(json.dumps({"_hook": "SessionStart", "session_file": session, "managed_profile": profile}) + "\n")
         draw("ready for operator input")
         while key := read_key():
+            if key == "^":
+                return
+            if key == "~":
+                change = {"session_id": str(uuid.uuid4()), "source": "resume"}
+                (claude_emit if brain == "claude" else codex_emit)(hooks, "SessionStart", change)
+                draw("native conversation changed")
+                continue
             if key == "!":
                 for _ in range(500):
                     draw("interactive output " + "x" * 512)

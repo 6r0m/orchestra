@@ -67,7 +67,7 @@ REQUIRED = ("NAME", "EXECUTABLE", "ACCESS", "BOUNDARY", "OPTIONS", "SKILL", "SES
 CALLABLE = ("validate", "command", "host", "session_in", "wire", "completion", "output", "session",
             "final_message", "message_of", "skill_folders", "skill_roots")
 OPTIONAL = ("trust_ensure", "trust_forget", "trace_env", "trace_settings", "reasoning", "upload", "waiting",
-            "readable", "reply", "held", "halted", "configure", "program", "prompt_input")
+            "readable", "reply", "held", "halted", "configure", "program", "prompt_input", "interactive_metadata")
 
 
 class Refused(ValueError):

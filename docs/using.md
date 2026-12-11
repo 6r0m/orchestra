@@ -168,7 +168,13 @@ conversation after its process ends or the worker restarts. Terminal history rem
 through the existing history link. Resume needs a recorded conversation or a startup the worker
 can still verify. **Close session** ends the process and keeps the checkout and
 conversation. The session's live process uses the configured role time limit and can be resumed
-after expiry. Use Workbench controls to switch between managed conversations.
+after expiry. Interrupted sessions appear under **Needs attention**.
+
+Use Workbench New run and Resume to select a conversation. Pi cancels native `/new`, `/resume`,
+`/fork` and `/clone` inside a managed terminal. When Claude Code or Codex reports a different
+conversation through its native hook, Workbench ends that terminal and offers the recorded conversation
+for Resume. A managed `pi-sot` session records the selected profile and passes it explicitly on Resume.
+An earlier session without a recorded profile cannot start a replacement managed Pi process.
 
 An automated run's worktree belongs to that run. Interactive accepts operator-owned checkouts.
 Workbench and both applicable worker types must have Interactive support before startup.

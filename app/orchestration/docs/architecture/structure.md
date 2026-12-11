@@ -47,8 +47,10 @@ the queue; what the activity does is the other side's.
 Each Interactive execution owns one recorded native conversation. A short startup activity
 returns the provider reference and terminal deadline. The workflow waits for an operator update or
 the deadline. It dispatches only one startup or cleanup operation at a time. Resume targets the
-stored conversation. A failed operation stays visible on its execution, so the operator can retry
-an applicable control. The worker's separate deadline and containment apply during a Temporal outage.
+stored conversation and any provider selection captured with it. An exit reported by the current
+launch generation interrupts the session. A failed operation stays visible on its execution, so the
+operator can retry an applicable control. The worker's separate deadline and containment apply during
+a Temporal outage.
 
 ## Invariants
 
