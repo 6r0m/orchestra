@@ -40,6 +40,15 @@ class PiContract(unittest.TestCase):
         self.assertIn("--no-mcp", readonly)
         self.assertEqual(readonly[readonly.index("--tools") + 1], "read,grep,find,ls")
 
+    def test_a_fresh_interactive_session_lets_pi_allocate_its_identity(self):
+        role = {"launcher": "pi-sot", "workspace_access": "write"}
+        fresh, _ = self.pi.command(role, None)
+        argv, _ = self.pi.interactive(fresh, "Operator-led work", "events", None)
+        self.assertIsNone(self.pi.session_in(argv))
+        resumed, _ = self.pi.command(role, "/session.jsonl")
+        argv, _ = self.pi.interactive(resumed, "Operator-led work", "events", None)
+        self.assertEqual(self.pi.session_in(argv), "/session.jsonl")
+
     def test_project_trust_is_never_overridden_by_either_role(self):
         for access in ("read", "write"):
             for session in (None, "/session.jsonl"):
@@ -440,6 +449,28 @@ for (const [stopReason, status] of [['stop', {}], ['toolUse', {aborted:false}], 
             result = self.run_bridge("ctx.sessionManager.getEntries = () => []; " + start, folder, session)
             self.assertEqual(result.returncode, 1, "a header-only replacement cannot resume a completed conversation")
             self.assertNotIn("allowed", result.stdout)
+
+    def test_interactive_reports_native_identity_without_an_initial_prompt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = """
+events.session_start({}, ctx);
+const event = {systemPromptOptions: {sections: {}}};
+events.before_agent_start(event, ctx);
+process.stdout.write(event.systemPromptOptions.sections.orchestra_interactive);
+"""
+            result = self.run_bridge(script, folder, environ={"ORCHESTRA_PI_INTERACTIVE_PROMPT": "Operator-led work"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "Operator-led work")
+            missing_api = self.run_bridge("""
+try { events.before_agent_start({systemPromptOptions:{}}, ctx); } catch {}
+console.log('work began');
+""", folder, environ={"ORCHESTRA_PI_INTERACTIVE_PROMPT": "Operator-led work"})
+            self.assertNotEqual(missing_api.returncode, 0)
+            self.assertNotIn("work began", missing_api.stdout)
+            with open(os.path.join(folder, "events"), encoding="utf-8") as fh:
+                events = [json.loads(line) for line in fh]
+            self.assertEqual([(event["_hook"], event["session_file"]) for event in events],
+                             [("SessionStart", "/s.jsonl")])
 
     def test_abort_and_error_settlement_are_never_success(self):
         with tempfile.TemporaryDirectory() as folder:

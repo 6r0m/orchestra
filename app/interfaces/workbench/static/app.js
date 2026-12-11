@@ -62,10 +62,11 @@ function route(event) {
   show(runId);
   select(runId);
   showEmpty();
+  if (view === "new") reloadFlows();
   if (view === "settings" && jumpToSettingsSection(settingsAnchor)) return;
   if (event) {
     if (view === "new") {
-      $("start-task").focus();
+      $($("start-task").disabled ? "start-mode" : "start-task").focus();
     } else {
       const heading = $(VIEWS[view]).querySelector("h1");
       heading.tabIndex = -1;
@@ -139,7 +140,6 @@ if (new URLSearchParams(location.search).has("terminal-history")) {
 } else {
   route();
   reloadRepos();
-  reloadFlows();
   refreshStack();
   refreshRuns();
   setInterval(refreshStack, 5000);

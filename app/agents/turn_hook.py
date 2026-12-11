@@ -25,6 +25,8 @@ def main(args):
         # notification's kind are kept.
         if label in ("Notification", "PostToolUse", "PostToolUseFailure"):
             payload = {key: payload[key] for key in ("session_id", "notification_type") if key in payload}
+        elif label == "SessionStart":
+            payload = {key: payload[key] for key in ("session_id", "source") if key in payload}
         # When it was recorded, as `_at`: two roles' answers are told apart by when each came, never by when
         # their records last changed — a record gains events that answer no one.
         payload["_hook"], payload["_at"] = label, time.time()

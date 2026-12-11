@@ -145,6 +145,8 @@ export function show(runId) {
   $("run-strip-id").textContent = runId || "";
   for (const id of ["run-facts", "run-score", "timeline", "run-kept-text"]) $(id).replaceChildren();
   for (const id of ["stop", "run-blocked", "run-kept", "run-controls"]) $(id).hidden = true;
+  $("session-controls").hidden = true;
+  $("session-result").textContent = "";
   for (const id of ["run-control-result", "run-kept-result", "run-blocked-result"]) report($(id), "");
   showTerminals(null);
   showChangeFor(runId);
@@ -171,6 +173,30 @@ export async function refreshRun() {
   showReading("run-reading", false);
   const view = status.view;
   const state = status.state;
+  $("run").dataset.mode = view.mode || "automated";
+  if (view.mode === "interactive") {
+    $("run-controls").hidden = true;
+    $("run-kept").hidden = true;
+    $("run-task").textContent = view.goal || "Interactive session";
+    const facts = $("run-facts");
+    if (!unchanged(facts, [view.workspace, view.repo, view.skill])) {
+      facts.replaceChildren();
+      for (const [label, value] of [["Workspace", view.workspace || view.repo], ["Default skill", view.skill]]) {
+        if (value) facts.append(el("dt", label), el("dd", value));
+      }
+    }
+    $("run-now").textContent = status.unreadable || view.detail || headline(view).text;
+    $("session-controls").hidden = view.state === "closed" || Boolean(status.unreadable);
+    $("session-resume").hidden = !view.can_resume || !["LIVE", "INTERRUPTED"].includes(view.status);
+    $("session-close").disabled = view.status === "CLOSING";
+    renderBlocked(view);
+    if (view.host) {
+      showTerminals(runId, view.host);
+      updateTerminals({ open: view.state !== "closed", shown: "engineer", working: "engineer", interactive: true });
+    }
+    return;
+  }
+  $("session-controls").hidden = true;
   updateAccounting(view);
   landsOn = state && state.base_branch ? (state.remote ? state.remote + "/" : "local ") + state.base_branch : null;
   mergeState = state;
@@ -197,6 +223,21 @@ export async function refreshRun() {
   const failedRole = view.state === "failed" && state.current ? state.current.role : null;
   updateTerminals({ open: view.state !== "closed", shown: view.role || failedRole || null, working: view.role || null,
     since: view.since || null });
+}
+
+for (const action of ["resume", "close"]) {
+  $("session-" + action).onclick = async () => {
+    const runId = selected;
+    try {
+      await api("/api/runs/" + encodeURIComponent(runId) + "/" + action + "-session", {});
+      if (selected === runId) {
+        report($("session-result"), "");
+        await refreshRun();
+      }
+    } catch (error) {
+      if (selected === runId) report($("session-result"), error.message, true);
+    }
+  };
 }
 
 // ---- what the run is --------------------------------------------------------------------------

@@ -11,6 +11,7 @@ import hashlib
 import ntpath
 import os
 import posixpath
+import re
 import time
 
 from temporalio.api.enums.v1 import TaskQueueType
@@ -30,6 +31,7 @@ from app.foundation import policy as policy_mod
 from app.foundation import stages
 from app.workspace import repos
 from app.orchestration import workflow as WF
+from app.orchestration.interactive import InteractiveRun
 from app.workspace import worktrees
 
 ADDRESS = os.environ.get("TEMPORAL_ADDRESS", "localhost:7233")
@@ -222,6 +224,9 @@ def view(listed, status, health):
     else:
         kind = "running"
     working = {} if closed or stop else (state.get("current") or {})
+    interactive = state.get("mode") == "interactive" or listed.get("mode") == "interactive"
+    if interactive and not closed:
+        working = dict(role="engineer", stage="interactive")
     repo_path = state.get("repo_path")
     if repo_path:
         repo_path = repos.wsl_path(repo_path) or repo_path
@@ -229,6 +234,8 @@ def view(listed, status, health):
     needed = [queue for queue in (listed.get("task_queue"), (status or {}).get("queue")) if queue in stack_hosts]
     draining = {part["name"] for part in health.get("components", []) if part["state"] == "draining"}
     return {"run_id": listed["run_id"], "execution": listed["execution"], "started": listed["started"],
+            **({"mode": "interactive", "workspace": state.get("workspace"), "detail": state.get("detail"),
+                "can_resume": state.get("can_resume", False), "skill": state.get("skill")} if interactive else {}),
             "closed": listed["closed"], "goal": state.get("task"), "repo": state.get("repo"), "repo_path": repo_path,
             **({"short_name": state["short_name"]} if state.get("short_name") else {}),
             "host": state.get("target"), "worktree": state.get("worktree_path"), "state": kind,
@@ -245,6 +252,59 @@ def view(listed, status, health):
             "draining_by": [] if closed else sorted({stack_hosts[queue] for queue in needed
                                                      if stack_hosts[queue] in draining}),
             "actions": list(stop["actions"]) if stop and not closed else []}
+
+
+async def start_interactive(client, repo, workspace, request_id, title=None, *,
+                            settings_root=paths.REPO, settings_environ=os.environ):
+    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        raise Refusal("invalid interactive start request")
+    if not isinstance(repo, str) or not repo.strip() or (workspace is not None and not isinstance(workspace, str)):
+        raise Refusal("choose a repository and an optional existing worktree path")
+    if title is not None and (not isinstance(title, str) or len(title) > 80):
+        raise Refusal("the interactive session title may be up to 80 characters")
+    settings = S.load(root=settings_root, environ=settings_environ)
+    selected = repos.select(repo, repos.load(root=settings_root, environ=settings_environ))
+    queue, workflow_queue = policy_mod.queue(settings, selected["target"]), policy_mod.workflow_queue(settings)
+    run_id = "interactive-" + request_id
+    requested = {"repository": selected, "workspace": workspace, "title": title}
+    prior = await started(client, run_id)
+    if prior:
+        if all(prior.get(key) == value for key, value in requested.items()):
+            return client.get_workflow_handle(run_id)
+        raise Refusal("this request already started a different interactive session")
+    await preflight(client, queues(workflow_queue, queue))
+    try:
+        capability = await _worktree_view(client, {"interactive_probe": 1, "queue": queue}, "interactive-probe",
+                                          workflow_queue, timeout=datetime.timedelta(seconds=15))
+    except WorkflowFailureError as exc:
+        raise Refusal("reload the workflow and target workers before starting an interactive session") from exc
+    if capability != {"interactive_version": 1}:
+        raise Refusal("reload the workflow and target workers before starting an interactive session")
+    args = {**requested, "queue": queue, "role": S.role_profile(settings, "engineer"), "skill": "architect",
+            "timeout_seconds": settings["timeout_seconds"]}
+    try:
+        return await client.start_workflow(InteractiveRun.run, args, id=run_id, task_queue=workflow_queue,
+                                           id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
+                                           id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE)
+    except WorkflowAlreadyStartedError:
+        prior = await started(client, run_id)
+        if prior and all(prior.get(key) == value for key, value in requested.items()):
+            return client.get_workflow_handle(run_id)
+        raise Refusal("this request already started a different interactive session") from None
+
+
+async def control_interactive(client, run_id, action):
+    listed = await execution(client, run_id)
+    if not listed or listed.get("mode") != "interactive":
+        raise Refusal("no interactive session has this identity")
+    if action == "close" and listed["execution"] == "COMPLETED":
+        return
+    if listed["execution"] != "RUNNING":
+        raise Refusal("this interactive session has already ended")
+    try:
+        await client.get_workflow_handle(run_id).execute_update(InteractiveRun.control, action, rpc_timeout=READ)
+    except WorkflowUpdateFailedError as exc:
+        raise Refusal(str(_workflow_cause(exc) or exc)) from None
 
 
 async def start(client, task, repo=None, auto_proceed=False, settings_path=None, check=True, flow=None,
@@ -472,7 +532,10 @@ async def _while_open(client, run_id, end):
     Temporal would take the request — its test server takes a cancellation of a closed run."""
     handle = client.get_workflow_handle(run_id)
     try:
-        if (await handle.describe()).status != WorkflowExecutionStatus.RUNNING:
+        description = await handle.describe()
+        if getattr(description, "workflow_type", None) == "InteractiveRun":
+            raise Refusal("use Close session for an interactive conversation")
+        if description.status != WorkflowExecutionStatus.RUNNING:
             raise NotWaiting("run %s has closed" % run_id)
         await end(handle)
     except RPCError as error:
@@ -481,7 +544,7 @@ async def _while_open(client, run_id, end):
         raise
 
 
-ALL_RUNS = "WorkflowType = 'FeatureRun'"
+ALL_RUNS = "WorkflowType IN ('FeatureRun', 'InteractiveRun')"
 # One page owns each run: the open ones are always in the first page, the rest are paged on their
 # own, so none is listed twice and none is left showing a state it has since left.
 OPEN_RUNS = ALL_RUNS + " AND ExecutionStatus = 'Running'"
@@ -490,6 +553,7 @@ CLOSED_RUNS = ALL_RUNS + " AND ExecutionStatus != 'Running'"
 
 def _listed(execution):
     return {"run_id": execution.id, "execution": execution.status.name if execution.status else None,
+            **({"mode": "interactive"} if getattr(execution, "workflow_type", None) == "InteractiveRun" else {}),
             "started": execution.start_time.isoformat() if execution.start_time else None,
             "closed": execution.close_time.isoformat() if execution.close_time else None,
             "task_queue": execution.task_queue or None}
@@ -890,6 +954,8 @@ async def remove_worktree(client, run_id, *, displayed=None):
     listed = await execution(client, run_id)
     if listed is None:
         raise NotWaiting("no run %r" % run_id)
+    if listed.get("mode") == "interactive":
+        raise NothingKept("an interactive session does not own its checkout")
     if listed["execution"] == "RUNNING":
         raise Refusal(not_kept(listed, None))
     current = await readable_status(client, run_id)

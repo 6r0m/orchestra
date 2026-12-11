@@ -134,11 +134,11 @@ def session_in(argv):
     return argv[argv.index("resume") + 1] if "resume" in argv[1:2] else None
 
 
-def hook_flags(sink):
+def hook_flags(sink, events=HOOK_EVENTS):
     """Its hooks for a turn, as `-c` overrides: each event given on stdin to `turn_hook.py`, whose events file is
     `-` — the turn's, named in the environment — so the definition is the same on every turn."""
     flags = []
-    for label in HOOK_EVENTS:
+    for label in events:
         command = " ".join(part if PLAIN_PART.fullmatch(part) else json.dumps(part)
                            for part in sink(label, "stdin", events="-"))
         flags += ["-c", "hooks.%s=[{hooks=[{type=\"command\",command=%s}]}]" % (label, json.dumps(command))]
@@ -147,6 +147,10 @@ def hook_flags(sink):
 
 def wire(argv, events, sink):
     return list(argv) + hook_flags(sink)
+
+
+def interactive(argv, prompt, events, sink):
+    return list(argv) + ["-c", "developer_instructions=" + json.dumps(prompt)] + hook_flags(sink, ("SessionStart",)), {}
 
 
 def held(text):

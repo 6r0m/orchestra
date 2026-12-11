@@ -8,6 +8,8 @@ actions, and the rules a flow keeps, are [the architecture's D13](../docs/archit
 and a flow that breaks one is refused with the rule it broke. A flow's name is its file's without
 `.json`: letters, digits, `.`, `_` and `-`, starting with a letter or a digit.
 
+The operator controls turns in an [Interactive session](../docs/using.md#interactive-sessions).
+
 | flow | file |
 |---|---|
 | the architect writes a planning brief, then the engineer plans and the roles continue after reviews pass. You decide whether to merge | [architect-plan.json](architect-plan.json) |

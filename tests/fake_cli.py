@@ -225,6 +225,25 @@ def codex_hold(argv):
 
 def main():
     brain, argv = sys.argv[1], sys.argv[2:]
+    hooks = settings_hooks(argv) if brain == "claude" else codex_hooks(argv) if brain == "codex" else {}
+    if "SessionStart" in hooks:
+        raw_input_mode()
+        if brain == "claude":
+            flag = "--session-id" if "--session-id" in argv else "--resume"
+            claude_emit(hooks, "SessionStart", {"session_id": argv[argv.index(flag) + 1]})
+        else:
+            session = argv[1] if argv[0] == "resume" else str(uuid.uuid4())
+            codex_emit(hooks, "SessionStart", {"session_id": session})
+        draw("ready for operator input")
+        while key := read_key():
+            if key == "!":
+                for _ in range(500):
+                    draw("interactive output " + "x" * 512)
+                draw("end of long interactive output")
+                continue
+            sys.stdout.write(key)
+            sys.stdout.flush()
+        return
     if brain == "codex":
         # Its prompt waits until its review of hooks is answered.
         codex_hold(argv)

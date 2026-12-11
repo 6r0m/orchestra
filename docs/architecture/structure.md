@@ -85,6 +85,10 @@ Do not re-derive a `states/` layer here.
 
 ## Composition
 
+Interactive sessions use a [separate workflow lifecycle](../../app/orchestration/docs/architecture/structure.md)
+with the same Workbench, workers, and provider terminal as automated runs. Multiple conversations may
+share an operator-owned checkout under D10. Automated worktrees remain owned by their runs under D24.
+
 | part | responsibility |
 |---|---|
 | [app/](../../app/README.md) | the production source, one package per concern; each package's README is its contract |

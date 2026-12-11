@@ -203,14 +203,14 @@ class _PosixTree:
               "        except (OSError, subprocess.SubprocessError):\n"
               "            pass\n")
 
-    def __init__(self):
+    def __init__(self, name=None):
         self.pgid = None
-        self.unit = None
+        self.unit = name
         self.cgroup = None
         self.reaper = None
 
     def start(self, argv, cwd, stdin, stdout, stderr, env):
-        self.unit = "orchestra-%s" % uuid.uuid4().hex[:12]
+        self.unit = self.unit or "orchestra-%s" % uuid.uuid4().hex[:12]
         self.reaper = subprocess.Popen([sys.executable, "-c", self.REAPER, self.unit,
                                         str(SYSTEMCTL_SECONDS)],
                                        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -404,7 +404,7 @@ class _WindowsTree:
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
     PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000D
 
-    def __init__(self):
+    def __init__(self, name=None):
         import ctypes
         from ctypes import wintypes
         self.ctypes = ctypes
@@ -430,14 +430,19 @@ class _WindowsTree:
             wintypes.LPVOID, ctypes.POINTER(ctypes.c_size_t))
         self.kernel32.DeleteProcThreadAttributeList.argtypes = (wintypes.LPVOID,)
         self.job = None
+        self.name = name
 
     def _check(self, ok, what):
         if not ok:
             raise OSError(self.ctypes.get_last_error(), "%s failed" % what)
 
     def _job(self):
-        job = self.kernel32.CreateJobObjectW(None, None)
+        self.ctypes.set_last_error(0)
+        job = self.kernel32.CreateJobObjectW(None, self.name)
         self._check(job, "CreateJobObjectW")
+        if self.name and self.ctypes.get_last_error() == 183:
+            self.kernel32.CloseHandle(job)
+            raise ExecutorError("the previous interactive process still owns its job")
         if not self._limit(job):
             self.kernel32.CloseHandle(job)
             self._check(False, "SetInformationJobObject")
@@ -663,3 +668,47 @@ class _WindowsTree:
 
 
 _Tree = _WindowsTree if WINDOWS else _PosixTree
+
+
+def interactive_tree_exists(name):
+    """Check the existing containment before replacing or confirming an absent terminal."""
+    if WINDOWS:
+        tree = _WindowsTree()
+        from ctypes import wintypes
+        tree.kernel32.OpenJobObjectW.restype = wintypes.HANDLE
+        tree.kernel32.OpenJobObjectW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+        job = tree.kernel32.OpenJobObjectW(4, False, name)  # JOB_OBJECT_QUERY
+        if job:
+            tree.kernel32.CloseHandle(job)
+            return True
+        if tree.ctypes.get_last_error() == 2:  # ERROR_FILE_NOT_FOUND
+            return False
+        tree._check(False, "OpenJobObjectW")
+    unit = name + ".scope"
+    result = subprocess.run(["systemctl", "--user", "show", "--property=LoadState,ActiveState,ControlGroup", unit],
+                            capture_output=True, text=True, timeout=SYSTEMCTL_SECONDS)
+    properties = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+    if properties.get("LoadState") == "not-found":
+        return False
+    if result.returncode or not properties.get("LoadState"):
+        raise ExecutorError("could not verify the previous interactive process's scope")
+    cgroup = properties.get("ControlGroup")
+    if not cgroup:
+        return properties.get("ActiveState") not in ("inactive", "failed")
+    try:
+        with open("/sys/fs/cgroup" + cgroup + "/cgroup.events", encoding="utf-8") as events:
+            if "populated 0" not in events.read().splitlines():
+                return True
+    except FileNotFoundError:
+        pass  # The kernel removed the scope's cgroup after its last process exited.
+    subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, check=True, timeout=SYSTEMCTL_SECONDS)
+    return False
+
+
+def wait_interactive_tree_exit(name):
+    deadline = time.monotonic() + GRACE_SECONDS
+    while interactive_tree_exists(name):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ExecutorError("the previous interactive process has not been proven to exit")
+        time.sleep(min(0.1, remaining))

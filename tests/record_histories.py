@@ -82,12 +82,15 @@ def anonymous(text):
 
 
 def save(name, run):
-    history = E.run(run.handle.fetch_history())
+    write_history(name, E.run(run.handle.fetch_history()))
+    run.cleanup()
+
+
+def write_history(name, history):
     text, replaced = anonymous(history.to_json())
     text = neutral(text)
     with open(os.path.join(HISTORIES, name + ".json"), "w", encoding="utf-8") as fh:
         fh.write(text)
-    run.cleanup()
     print("recorded %s: %d events, %d identities replaced" % (name, len(history.events), replaced))
 
 
@@ -297,14 +300,55 @@ RECORDINGS = (patch_loop_approval_merge, blocker_guidance_failure_continue_disca
               blocker_guidance_to_the_architect_stop, approval_with_a_note_stop)
 
 
+def interactive_resume_close():
+    import asyncio
+    from temporalio import activity
+    from temporalio.worker import Worker
+    from app.orchestration.interactive import InteractiveRun
+
+    client = E.client()
+    queue = "interactive-replay-fixture"
+    workspace = "/path/to/repo"
+
+    async def record():
+        resumed = asyncio.Event()
+
+        @activity.defn(name="interactive_terminal")
+        async def terminal(args):
+            if args["operation"] == "close":
+                return {}
+            if args["operation"] == "resume":
+                resumed.set()
+            return {"workspace": workspace, "repo_path": workspace, "branch": "main", "guard": "fixture-guard",
+                    "session": "fixture-conversation", "expires": 4102444800}
+
+        async with Worker(client, task_queue=queue, activities=[terminal]):
+            start = {"queue": queue, "repository": {"id": "example/repo", "path": workspace, "target": "wsl"},
+                     "workspace": workspace, "skill": "architect"}
+            handle = await client.start_workflow(InteractiveRun.run, start, task_queue=E.WORKFLOW_QUEUE,
+                                                 id="interactive-00000000000000000000000000000000")
+            while (await handle.query(InteractiveRun.status))["state"].get("status") != "LIVE":
+                await asyncio.sleep(.05)
+            await handle.execute_update(InteractiveRun.control, "resume")
+            await resumed.wait()
+            await handle.execute_update(InteractiveRun.control, "close")
+            await handle.result()
+            return await handle.fetch_history()
+
+    write_history("interactive_resume_close", E.run(record(), timeout=20))
+
+
 def main(names):
     os.makedirs(HISTORIES, exist_ok=True)
     known = {record.__name__: record for record in RECORDINGS}
-    unknown = [name for name in names if name not in known]
+    unknown = [name for name in names if name not in known and name != "interactive_resume_close"]
     if unknown:
-        sys.exit("no such history: %s (known: %s)" % (", ".join(unknown), ", ".join(known)))
-    for name in names or known:
-        save(name, known[name]())
+        sys.exit("no such history: %s (known: %s)" % (", ".join(unknown), ", ".join((*known, "interactive_resume_close"))))
+    for name in names or (*known, "interactive_resume_close"):
+        if name == "interactive_resume_close":
+            interactive_resume_close()
+        else:
+            save(name, known[name]())
 
 
 if __name__ == "__main__":

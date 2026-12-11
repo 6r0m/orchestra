@@ -148,8 +148,9 @@ active and is released after the last one settles, including failures and early 
 screen creates no retained invalidation entry. A fresh save after a reset can start again at a lower cursor.
 
 IndexedDB transactions prevent one tab overwriting a newer cursor or recreating a recently closed run's
-snapshot after another tab clears it. Confirmed closure releases persisted screens; a bounded closed-run
-marker prevents late saves. The rail supplies normal closure events; on page startup, retained runs absent
+snapshot after another tab clears it. Each transaction advances the retention stamp, so recency follows
+committed writes across tabs even when their clocks return the same time. Confirmed closure releases
+persisted screens. A bounded closed-run marker prevents late saves. The rail supplies normal closure events; on page startup, retained runs absent
 from that page are checked through the existing status API to reconcile closure while the browser was away.
 Unreadable status remains unknown. Browser eviction, storage loss or a missed final write can require replay
 from an earlier cursor. This cache does not keep a vendor process initialized or alter its exact-session recovery.

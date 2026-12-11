@@ -55,13 +55,22 @@ and move the turn out of its worktree. Every kind draws on its terminal's normal
 the terminal's scrollback: Codex is started with `--no-alt-screen`, since its default alternate screen keeps no
 scrollback and takes every mouse event.
 
-The terminal record remains the source of output for every viewer. The browser's negotiated streaming
-protocol requests one bounded byte range at a time and advances its cursor only after xterm parses it.
+The terminal record remains the source of output for every viewer. Its sole writer keeps the byte
+position across writes so concurrent history reads work on Windows-backed WSL paths. The browser's
+negotiated streaming protocol requests one bounded byte range at a time and advances its cursor only
+after xterm parses it.
 A reconnect resumes that confirmed cursor. Slow viewers hold no growing output queue in the worker and
 never pause the agent; new output is already in the record before viewers are notified. State, keyboard
 input and resize controls remain responsive while a viewer catches up. Invalid cursors refuse without
 typing, resizing or changing the record. Closing a terminal lets streaming viewers finish its remaining
 record before their connection closes. The previous push protocol remains available to older clients.
+
+Interactive startup uses the existing terminal owner and an adapter's native startup event to
+capture the conversation. The worker keeps the live PTY after the activity returns. A local timer
+bounds its lifetime, and the session's named scope or job protects replacement until its prior
+process tree is gone. Close and Resume give containment a bounded interval to settle before reporting
+that the prior tree could not be verified. Interactive keeps a bounded diagnostic tail in memory and
+uses the existing record for replay. The operator provides the first command in the terminal.
 
 Through the run's settings snapshot: `nodes` appends an optional operator prompt addition for
 each role after the normal budget when extended rounds remain, and at the final budgeted

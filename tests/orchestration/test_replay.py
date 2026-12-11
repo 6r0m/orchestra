@@ -22,12 +22,14 @@ from temporalio.worker import Replayer  # noqa: E402
 
 import control_workflows  # noqa: E402
 from app.orchestration import workflow as WF  # noqa: E402
+from app.orchestration.interactive import InteractiveRun  # noqa: E402
 
-PATHS = sorted(glob.glob(os.path.join(HERE, "histories", "*.json")))
+INTERACTIVE = os.path.join(HERE, "histories", "interactive_resume_close.json")
+PATHS = sorted(path for path in glob.glob(os.path.join(HERE, "histories", "*.json")) if path != INTERACTIVE)
 
 
-def histories():
-    for path in PATHS:
+def histories(paths=PATHS):
+    for path in paths:
         with open(path, encoding="utf-8") as fh:
             yield WorkflowHistory.from_json(os.path.basename(path), fh.read())
 
@@ -38,6 +40,9 @@ class Replay(unittest.TestCase):
         for history in histories():
             with self.subTest(history.workflow_id):
                 asyncio.run(Replayer(workflows=[WF.FeatureRun]).replay_workflow(history))
+        for history in histories([INTERACTIVE]):
+            with self.subTest(history.workflow_id):
+                asyncio.run(Replayer(workflows=[InteractiveRun]).replay_workflow(history))
 
     def test_a_history_replays_on_its_own_steps_whatever_the_flow_files_say(self):
         """The workflow never reads a flow: a run started before flows replays on the order those runs took,

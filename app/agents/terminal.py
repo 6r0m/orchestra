@@ -155,8 +155,9 @@ def plain(data):
 class _Agent:
     """One agent process under a terminal, in its own contained tree."""
 
-    def __init__(self, terminal, argv, cwd, env, rows=ROWS):
-        self.tree = launch._Tree()
+    def __init__(self, terminal, argv, cwd, env, rows=ROWS, name=None, cleanup=None):
+        self.tree = launch._Tree(name) if name else launch._Tree()
+        self.tail_only = name is not None
         self.proc = self.tree.start([sys.executable, PTYHOST, str(COLS), str(rows), "--"] + list(argv), cwd,
                                     subprocess.PIPE, subprocess.PIPE, subprocess.DEVNULL, env)
         self.output = bytearray()
@@ -165,6 +166,8 @@ class _Agent:
         self.heard = time.monotonic()
         self.lock = threading.Lock()
         self.ended = False
+        self.expiry_timer = None
+        self.cleanup = cleanup
         self.pump = threading.Thread(target=self._pump, args=(terminal,), daemon=True)
         self.pump.start()
 
@@ -174,6 +177,8 @@ class _Agent:
             if not data:
                 break
             self.output += data
+            if self.tail_only and len(self.output) > HELD_TAIL:
+                del self.output[:-HELD_TAIL]
             self.heard = time.monotonic()
             terminal.emit(data)
         self.proc.stdout.close()
@@ -200,12 +205,16 @@ class _Agent:
             if self.ended:
                 return
             self.ended = True
+        if self.expiry_timer:
+            self.expiry_timer.cancel()
         try:
             if self.proc.poll() is None:
                 self.tree.stop(self.proc)
             self.tree.kill()
         finally:
             self.tree.close()
+            if self.cleanup:
+                self.cleanup()
             try:
                 self.proc.stdin.close()
             except OSError:
@@ -222,6 +231,10 @@ class Terminal:
         self.lock = threading.Lock()
         self.viewers = []
         self.agent = None
+        self.interactive_lock = threading.Lock()
+        self.interactive_basis = None
+        self.conversation = None
+        self.expiry = None
         self.record = None
         # Its rows, the one size every viewer draws: until a Restore or the worker's restart, a turn starting
         # at the size the last Maximize set.
@@ -235,7 +248,10 @@ class Terminal:
     def emit(self, data):
         with self.lock:
             if self.record is None:
-                self.record = open(self.path, "ab")
+                # The terminal is the sole writer. Keep its file position across writes instead
+                # of asking the mount to find EOF for every chunk while viewers read the record.
+                self.record = open(self.path, "r+b", opener=lambda path, flags: os.open(path, flags | os.O_CREAT))
+                self.record.seek(0, os.SEEK_END)
             self.record.write(data)
             self.record.flush()
             viewers = list(self.viewers)
@@ -293,12 +309,12 @@ class Terminal:
             agent.resize(rows)
         self.announce()
 
-    def start(self, argv, cwd, env):
+    def start(self, argv, cwd, env, name=None, cleanup=None):
         self.end_agent()
         # The size every turn begins at, marked again: a page that drew the record at another size — before a
         # worker's restart — draws this turn at the turn's.
         self.emit(SIZE_MARK % (COLS, self.rows))
-        self.agent = _Agent(self, argv, cwd, env, self.rows)
+        self.agent = _Agent(self, argv, cwd, env, self.rows, name=name, cleanup=cleanup)
         self.announce()
         return self.agent
 
@@ -378,6 +394,83 @@ def end_agent(run_id, role):
     terminal = get(run_id, role)
     if terminal is not None:
         terminal.end_agent()
+
+
+def open_interactive(run_id, argv, workspace, env, adapter, prompt, resume, timeout, cleanup, basis=None):
+    """Hand a ready native conversation to the worker's terminal registry."""
+    term = open_terminal(run_id, "engineer")
+    name = "orchestra-" + run_id
+    with term.interactive_lock:
+        if term.live() and term.conversation and resume in (None, term.conversation):
+            cleanup()
+            return term.conversation, term.expiry
+        launch.wait_interactive_tree_exit(name)
+        events = os.path.join(run_dir(run_id), "session-start.events")
+        try:
+            os.unlink(events)
+        except FileNotFoundError:
+            pass
+        argv, extra = adapter.interactive(argv, prompt, events,
+                                          lambda label, source, events="-": sink(events, label, source))
+        term.interactive_basis = None
+        term.conversation = None
+        agent = term.start(argv, workspace, dict(env, **extra, **{TURN_EVENTS: events}), name=name, cleanup=cleanup)
+        try:
+            deadline = time.monotonic() + min(BEGIN_SECONDS, timeout)
+            while time.monotonic() < deadline and agent.returncode() is None:
+                for event in _events(events):
+                    if event.get("_hook") != "SessionStart":
+                        continue
+                    identity = event.get("session_file") or event.get("session_id")
+                    if not isinstance(identity, str) or not identity or (resume and resume != identity):
+                        raise launch.ExecutorError("the CLI did not confirm the requested native conversation")
+                    term.interactive_basis = basis
+                    term.conversation = identity
+                    term.expiry = time.time() + timeout
+
+                    def expire():
+                        with term.interactive_lock:
+                            if term.agent is agent:
+                                term.end_agent()
+
+                    timer = threading.Timer(timeout, expire)
+                    timer.daemon = True
+                    agent.expiry_timer = timer
+                    timer.start()
+                    return identity, term.expiry
+                _activity_tick("interactive-start")
+                time.sleep(0.2)
+            raise launch.ExecutorError("the CLI did not confirm interactive startup; see its terminal")
+        except BaseException:
+            term.end_agent()
+            raise
+
+
+def recover_interactive(run_id):
+    term = get(run_id, "engineer")
+    if term:
+        with term.interactive_lock:
+            if term.live() and term.conversation and term.interactive_basis:
+                return dict(term.interactive_basis, session=term.conversation, expires=term.expiry)
+    raise launch.ExecutorError("the worker has no live startup it can verify; close this session")
+
+
+def close_interactive(run_id):
+    term = open_terminal(run_id, "engineer")
+    with term.interactive_lock:
+        close_run(run_id)
+        launch.wait_interactive_tree_exit("orchestra-" + run_id)
+
+
+def close_interactive_terminals():
+    with _terminals_lock:
+        owned = [run_id for (run_id, role), term in _terminals.items()
+                 if role == "engineer" and term.agent and re.fullmatch(r"interactive-[0-9a-f]{32}", run_id)]
+    for run_id in owned:
+        try:
+            close_interactive(run_id)
+        except (launch.ExecutorError, OSError, subprocess.SubprocessError) as exc:
+            print(f"Interactive cleanup for {run_id}: {exc}", file=sys.stderr, flush=True)
 
 
 # ---- a role turn -------------------------------------------------------------------------

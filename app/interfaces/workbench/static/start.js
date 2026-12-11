@@ -6,6 +6,14 @@ import { $, el, listedFlowName, report, sayRefused, score, showReading, wrote } 
 import { sourceChoice, reposRead } from "./picker.js";
 
 const chosenRepo = sourceChoice("start");
+const interactive = () => $("start-mode").value === "interactive";
+$("start-mode").onchange = () => {
+  const active = interactive();
+  $("start").dataset.mode = active ? "interactive" : "automated";
+  $("start-session-options").hidden = !active;
+  for (const id of ["start-task", "start-name", "start-flow"]) $(id).disabled = active;
+  if (!active) previewLanding();
+};
 $("start-name").oninput = () => { $("start-name-preview").textContent = $("start-name").value.toLowerCase() || "your-name"; };
 let previewRequest = 0;
 let previewRepo = null;
@@ -23,6 +31,8 @@ $("start-skills").onclick = async () => {
 };
 $("start-landing-retry").onclick = () => previewLanding();
 async function previewLanding() {
+  const wanted = () => location.hash === "#new" && !interactive();
+  if (!wanted()) return;
   const request = ++previewRequest, repo = chosenRepo();
   const select = $("start-destination"), previous = previewRepo === repo ? select.value : "";
   previewRepo = repo;
@@ -38,7 +48,7 @@ async function previewLanding() {
   $("start-landing").textContent = "Reading destinations…";
   try {
     const result = await api("/api/landing?repo=" + encodeURIComponent(repo));
-    if (request !== previewRequest) return;
+    if (request !== previewRequest || !wanted()) return;
     if (typeof result.branch !== "string" || !Array.isArray(result.choices)) throw new Error("the target worker needs a graceful reload for destination selection");
     previewRevision = result.repository_revision;
     const target = result.remote ? result.remote + "/" + result.branch + " (remote base)"
@@ -54,12 +64,12 @@ async function previewLanding() {
       option.value = JSON.stringify({ branch: destination.branch, remote: destination.remote });
       select.append(option);
     }
-    const wanted = previous || JSON.stringify({ branch: result.branch, remote: result.remote || null });
-    select.value = [...(select.options || [])].some((option) => option.value === wanted) ? wanted : "";
+    const preference = previous || JSON.stringify({ branch: result.branch, remote: result.remote || null });
+    select.value = [...(select.options || [])].some((option) => option.value === preference) ? preference : "";
     select.disabled = !select.options?.length;
     $("start-landing").textContent += " The preferred Merge destination remains editable at the final gate. Nothing is pushed without confirmation.";
   } catch (error) {
-    if (request === previewRequest) {
+    if (request === previewRequest && wanted()) {
       previewError = error.message;
       $("start-landing").textContent = "Merge destination unavailable: " + previewError +
         ". Refresh destinations after correcting the problem; your task and name stay unchanged.";
@@ -159,6 +169,7 @@ async function loadFlows() {
 // flows/ is read again each time the list is opened, so a flow added or edited there shows without a reload.
 let readingOptions = null;
 export function reloadFlows() {
+  if (location.hash !== "#new") return;
   if (readingOptions) return readingOptions;
   showReading("start-reading", !shownFlows);
   const readDestination = reposRead().then(async (ready) => {
@@ -187,6 +198,30 @@ function formValues() {
     repositoryRevision: previewRevision };
 }
 
+let interactiveRequest;
+async function openSession(button, repo) {
+  const fields = { repo, workspace: $("start-workspace").value.trim() || null,
+    title: $("start-session-title").value.trim() || null };
+  const key = JSON.stringify(fields);
+  if (interactiveRequest?.key !== key) interactiveRequest = { key, id: crypto.randomUUID().replaceAll("-", "") };
+  const from = location.hash;
+  button.disabled = true;
+  report($("start-result"), "Opening session…");
+  try {
+    const session = await api("/api/runs", { ...fields, mode: "interactive", request_id: interactiveRequest.id });
+    interactiveRequest = null;
+    report($("start-result"), "Session opened.");
+    wrote();
+    if (location.hash === from && interactive() && chosenRepo() === repo) {
+      location.hash = "#run=" + encodeURIComponent(session.run_id);
+    }
+  } catch (error) {
+    report($("start-result"), error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 $("start").onsubmit = async (event) => {
   event.preventDefault();
   const button = event.submitter || $("start").querySelector("button[type=submit]");
@@ -196,6 +231,7 @@ $("start").onsubmit = async (event) => {
     report($("start-result"), "Choose a repository, or give its path.", true);
     return;
   }
+  if (interactive()) return openSession(button, repo);
   if (!submitted.flow) {
     report($("start-result"), "Choose a flow for this run.", true);
     $("start-flow").focus();

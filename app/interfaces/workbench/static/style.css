@@ -904,3 +904,7 @@ fieldset.stage-skill { background: var(--ground); border: 1px solid var(--rule);
 #instruction-skills { max-width: min(48rem, 90vw); max-height: 85vh; overflow: auto; overscroll-behavior: contain; }
 #instruction-skills-options { max-height: 40vh; overflow: auto; margin-block: 1rem; }
 .skill-choice { display: flex; gap: .6rem; align-items: center; padding: .4rem; content-visibility: auto; }
+#start[data-mode="interactive"] [data-automated],
+#run[data-mode="interactive"] :is(#run-accounting, #run-score, #todo-closeout, #stop, #change, #terminal-architect, #history) {
+  display: none;
+}

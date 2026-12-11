@@ -244,11 +244,16 @@ export async function run() {
     check(!(await rows()).some((row) => row.runId === race && row.kind === "screen"),
       "a pending write recreated a closed run's cache");
 
-    for (let n = 0; n <= cache.LIMITS.screens; n++) {
-      const run = "probe-bound-" + n;
-      cleanup.add(run);
-      await cache.save(run, "windows", "engineer", n + 1, stream);
-    }
+    const clock = Date.now, sameMillis = clock();
+    Date.now = () => sameMillis;
+    try {
+      for (let n = 0; n <= cache.LIMITS.screens; n++) {
+        const run = "probe-bound-" + n;
+        cleanup.add(run);
+        const tab = n % 2 ? peer : cache;
+        await tab.save(run, "windows", "engineer", n + 1, stream);
+      }
+    } finally { Date.now = clock; }
     const stored = (await rows()).filter((row) => row.kind === "screen");
     check(stored.length <= cache.LIMITS.screens && stored.reduce((n, row) => n + row.bytes, 0) <= cache.LIMITS.bytes,
       "persistent screen retention exceeded its global bounds");

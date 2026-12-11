@@ -18,7 +18,8 @@ BOUNDARY = {
 OPTIONS = ("model", "effort", "provider", "launcher")
 # Pi separates a skill's name from its arguments at a literal space, including multiline arguments.
 SKILL = "/skill:{name} "
-SESSION_MARKERS = ("ORCHESTRA_PI_PROMPT_FILE", "ORCHESTRA_PI_INPUT_TOKEN", "ORCHESTRA_PI_PARTS_FILE")
+SESSION_MARKERS = ("ORCHESTRA_PI_PROMPT_FILE", "ORCHESTRA_PI_INPUT_TOKEN", "ORCHESTRA_PI_PARTS_FILE",
+                   "ORCHESTRA_PI_INTERACTIVE_PROMPT")
 SESSION_MARKER_PREFIXES = ()
 LOST_SESSION = ("pi session not found before work",)
 OLD_BRAIN = None
@@ -75,6 +76,13 @@ def session_in(argv):
 
 def wire(argv, events, sink):
     return list(argv) + ["--extension", BRIDGE]
+
+
+def interactive(argv, prompt, events, sink):
+    if "--session-id" in argv:
+        start = argv.index("--session-id")
+        argv = argv[:start] + argv[start + 2:]
+    return wire(argv, events, sink), {"ORCHESTRA_PI_INTERACTIVE_PROMPT": prompt}
 
 
 def prompt_input(_prompt, files):

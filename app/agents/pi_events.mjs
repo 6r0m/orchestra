@@ -14,6 +14,7 @@ export default function (pi) {
   const promptFile = process.env.ORCHESTRA_PI_PROMPT_FILE;
   const inputToken = process.env.ORCHESTRA_PI_INPUT_TOKEN;
   const partsFile = process.env.ORCHESTRA_PI_PARTS_FILE;
+  const interactive = process.env.ORCHESTRA_PI_INTERACTIVE_PROMPT;
   let controllerPrompt = null;
   let contract = null;
   let requestParts = [];
@@ -46,12 +47,13 @@ export default function (pi) {
     process.exit(1);
   }
   pi.on("before_agent_start", event => {
-    if (!contract) return;
+    if (!interactive && !contract) return;
     if (!event.systemPromptOptions?.sections) {
       process.stderr.write("Pi cannot project the controller contract into its native system prompt before work\n");
       process.exit(1);
     }
-    event.systemPromptOptions.sections.orchestra_turn = contract;
+    if (interactive) event.systemPromptOptions.sections.orchestra_interactive = interactive;
+    else event.systemPromptOptions.sections.orchestra_turn = contract;
   });
   pi.on("context", event => {
     if (!requestParts.length) return;
@@ -81,7 +83,10 @@ export default function (pi) {
   }
   pi.on("session_start", (_event, ctx) => {
     const expected = pi.getFlag("orchestra-resume-session");
-    if (!expected) return;
+    if (!expected) {
+      if (interactive) emit("SessionStart", ctx);
+      return;
+    }
     try {
       if (!fs.statSync(expected).isFile()) throw new Error("not a file");
     } catch (error) {
@@ -102,6 +107,7 @@ export default function (pi) {
       // Pi initializes an empty explicit file; that cannot resume a conversation Orchestra already completed.
       if (!ctx.sessionManager.getEntries().some(entry => entry.type === "message" && entry.message?.role === "assistant"))
         throw new Error("empty conversation");
+      if (interactive) emit("SessionStart", ctx);
     } catch {
       process.stderr.write("Pi cannot validate the exact session before work\n");
       process.exit(1);

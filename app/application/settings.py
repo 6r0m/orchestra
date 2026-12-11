@@ -132,6 +132,12 @@ def kind_of(settings, role_name):
     return adapters.load(settings["agents"][settings["roles"][role_name]["agent"]]["kind"])
 
 
+def role_profile(settings, name):
+    role = settings["roles"][name]
+    return dict(settings["agents"][role["agent"]], agent=role["agent"],
+                workspace_access=P.ROLE_ACCESS[name])
+
+
 def run_policy(settings, steps=None):
     """The policy a run is handed at its start, from checked `settings`, taking the flow of `steps` — a
     run started with none takes the one runs took before flows.
@@ -141,11 +147,7 @@ def run_policy(settings, steps=None):
     settings' own host can read — where they were loaded — stays behind.
     """
     taken = {flows.split(step)[1] for step in (steps or flows.LEGACY_FLOW)}
-    roles = {}
-    for name in P.ROLES:
-        role = settings["roles"][name]
-        roles[name] = dict(settings["agents"][role["agent"]], agent=role["agent"],
-                           workspace_access=P.ROLE_ACCESS[name], persona=P.persona(settings, name))
+    roles = {name: dict(role_profile(settings, name), persona=P.persona(settings, name)) for name in P.ROLES}
     skills = {stage: skill for stage, skill in (settings.get("stage_skills") or {}).items() if stage in taken}
     policy = {key: value for key, value in settings.items()
               if not key.startswith("_") and key not in ("agents", "roles", "stage_skills")}

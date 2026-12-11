@@ -98,13 +98,17 @@
       <div class="reading-bar" id="start-reading" role="progressbar" aria-label="Reading run options" hidden></div>
       <form class="form" id="start" autocomplete="off">
         <div class="field">
+          <label for="start-mode">Mode</label>
+          <select id="start-mode"><option value="automated">Automated</option><option value="interactive">Interactive</option></select>
+        </div>
+        <div class="field" data-automated>
           <label for="start-task">Task</label>
           <textarea id="start-task" name="task" rows="4" required
             placeholder="Rename the flaky retry helper and cover it with a regression test…"
             aria-describedby="start-task-hint"></textarea>
           <p class="hint" id="start-task-hint">Say what should be true when it is done. The complete task reaches both roles.</p>
         </div>
-        <div class="field">
+        <div class="field" data-automated>
           <label for="start-name">Run and worktree name</label>
           <input id="start-name" name="short_name" type="text" required maxlength="16" pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)*"
             autocomplete="off" spellcheck="false" placeholder="terminal-cache" aria-describedby="start-name-hint">
@@ -122,7 +126,14 @@
               Windows drive.</p>
           </div>
         </fieldset>
-        <div class="field">
+        <div class="field" id="start-session-options" hidden>
+          <label for="start-session-title">Session title (optional)</label>
+          <input id="start-session-title" maxlength="80">
+          <label for="start-workspace">Existing worktree path (optional)</label>
+          <input id="start-workspace" spellcheck="false" placeholder="Use the selected checkout">
+          <p class="hint">The agent opens in this checkout. Enter instructions in its terminal.</p>
+        </div>
+        <div class="field" data-automated>
           <label for="start-destination">Preferred Merge destination</label>
           <select id="start-destination" name="merge_preference" disabled></select>
           <div class="reading-bar" id="start-landing-reading" role="progressbar" aria-label="Reading destinations" hidden></div>
@@ -130,20 +141,20 @@
           <button type="button" id="start-landing-retry"
             title="Read the selected repository's Merge destinations again">Refresh destinations</button>
         </div>
-        <div class="field">
+        <div class="field" data-automated>
           <label for="start-flow">Flow</label>
           <select id="start-flow" name="flow" required aria-describedby="start-flow-hint"></select>
           <ol class="score compact" id="start-flow-steps" aria-label="The flow's steps"></ol>
           <p class="hint" id="start-flow-hint">The order the roles work in and when you need to act. Each flow is
             a file in <span translate="no">flows/</span>; the list reads them again each time it opens.</p>
         </div>
-        <div class="field" id="start-approval-options">
+        <div class="field" id="start-approval-options" data-automated>
           <label class="check"><input type="checkbox" id="start-auto" name="auto_proceed"> Skip approvals</label>
           <p class="hint">Skips each “you approve” step of the flow. A blocker, a spent round budget, a failed
             step and the merge still wait for you.</p>
         </div>
         <div class="form-end">
-          <button type="button" id="start-skills"
+          <button type="button" id="start-skills" data-automated
             title="Insert references to installed skills into the task">Add skills to instructions</button>
           <button type="submit" class="primary"
             title="Start this task as a new run on the chosen repository, in the chosen flow">Start run</button>
@@ -293,6 +304,11 @@
           <button type="button" class="danger quiet" id="run-terminate"
             title="Close the run at once, with no cleanup: for a run that a Stop cannot finish">Force terminate</button>
           <p class="result" id="run-control-result" role="status"></p>
+        </div>
+        <div class="controls" id="session-controls" aria-label="Session controls" hidden>
+          <button type="button" id="session-resume">Resume session</button>
+          <button type="button" id="session-close">Close session</button>
+          <p class="result" id="session-result" role="status"></p>
         </div>
         <div class="controls" id="run-kept" role="group" aria-label="What it kept" aria-describedby="run-kept-text"
           hidden>

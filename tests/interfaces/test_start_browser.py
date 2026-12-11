@@ -7,6 +7,44 @@ import unittest
 
 @unittest.skipUnless(shutil.which('node'), 'browser module ordering requires Node')
 class StartBrowser(unittest.TestCase):
+    def test_interactive_submits_an_existing_workspace_without_automated_fields(self):
+        source = Path(__file__).resolve().parents[2] / 'app/interfaces/workbench/static/start.js'
+        script = r'''
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const nodes = new Map(), sent = [];
+const get = id => {
+  if (!nodes.has(id)) nodes.set(id, {value:'', dataset:{}, addEventListener(){}});
+  return nodes.get(id);
+};
+globalThis.location = {hash:'#new'};
+globalThis.fixture = { get, api: async (path, body) => {
+  assert.equal(path, '/api/runs');
+  sent.push(body);
+  return {run_id:'interactive-fixture'};
+}};
+const source = fs.readFileSync(process.argv[1], 'utf8')
+  .replace(/import \{ api \} from "\.\/api.js";/, 'const api=globalThis.fixture.api;')
+  .replace(/import \{[^}]+\} from "\.\/ui.js";/, 'const $=globalThis.fixture.get, report=()=>{}, wrote=()=>{};')
+  .replace(/import \{[^}]+\} from "\.\/picker.js";/, 'const sourceChoice=()=>()=>"team/repo";');
+await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+get('start-mode').value='interactive';
+get('start-mode').onchange();
+assert.equal(get('start-task').disabled, true);
+assert.equal(get('start-session-options').hidden, false);
+get('start-workspace').value='/existing/worktree';
+get('start-session-title').value='Investigate parser';
+await get('start').onsubmit({preventDefault(){}, submitter:{}});
+assert.equal(sent.length, 1);
+const {request_id, ...body} = sent[0];
+assert.match(request_id, /^[0-9a-f]{32}$/);
+assert.deepEqual(body, {repo:'team/repo', workspace:'/existing/worktree', title:'Investigate parser', mode:'interactive'});
+assert.equal(location.hash, '#run=interactive-fixture');
+'''
+        result = subprocess.run(['node', '--input-type=module', '-e', script, str(source)],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_start_uses_one_submission_snapshot_and_preserves_later_edits(self):
         source = Path(__file__).resolve().parents[2] / 'app/interfaces/workbench/static/start.js'
         script = r'''
@@ -141,6 +179,7 @@ assert.equal(submitted[1].repo,'other');
 assert.deepEqual(submitted[1].merge_preference,{branch:'develop',remote:null});
 
 defaultFlow=null;
+location.hash='#new';
 await module.reloadFlows();
 const flow=get('start-flow');
 assert.equal(flow.options[0].value,'');
@@ -155,6 +194,10 @@ assert.equal(submitted[2].flow,'architect-plan');
 flow.value='engineer-plan';
 flow.onchange();
 assert.equal(get('start-approval-options').hidden,false);
+location.hash='#run=interactive-fixture';
+const readsOnNew=calls;
+await module.reloadFlows();
+assert.equal(calls,readsOnNew,'a run page must never resolve an automated Merge destination');
 '''
         result = subprocess.run(['node', '--input-type=module', '-e', script, str(source)],
                                 capture_output=True, text=True, timeout=15)

@@ -71,6 +71,11 @@ function valid(row) {
     typeof row.digest === "string" && /^[0-9a-f]{64}$/.test(row.digest);
 }
 
+function nextStamp(rows) {
+  return rows.reduce((stamp, row) => Number.isSafeInteger(row.at) && row.at < Number.MAX_SAFE_INTEGER
+    ? Math.max(stamp, row.at + 1) : stamp, Date.now());
+}
+
 function change(edit) {
   const operation = pending.then(() => new Promise((resolve, reject) => {
     if (!database) { resolve(false); return; }
@@ -117,7 +122,7 @@ export function close(runId) {
     const markers = rows.filter((row) => row.kind === "closed" && row.runId !== runId)
       .sort((a, b) => b.at - a.at);
     for (const row of markers.slice(CLOSED_LIMIT - 1)) store.delete(row.id);
-    store.put({ id: JSON.stringify(["closed", runId]), kind: "closed", runId, at: Date.now() });
+    store.put({ id: JSON.stringify(["closed", runId]), kind: "closed", runId, at: nextStamp(rows) });
   });
 }
 
@@ -240,7 +245,7 @@ async function saveScreen(runId, target, role, cursor, term, screen, generation,
     }
     const row = { id: id, kind: "screen", format: FORMAT,
       runId, target, role, cursor, ...view, encoding, cols, rows, body,
-      bytes, digest: await digest(body), at: Date.now() };
+      bytes, digest: await digest(body) };
     if (closed.has(runId) || screen.generation !== generation) return false;
     frames.set(row.id, row);
     return await change((store, rows) => {
@@ -262,6 +267,7 @@ async function saveScreen(runId, target, role, cursor, term, screen, generation,
           frames.delete(item.id);
         }
       }
+      row.at = nextStamp(rows);
       store.put(row);
     });
   } catch (error) { report(error); return false; }

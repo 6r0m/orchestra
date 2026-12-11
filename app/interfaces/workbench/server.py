@@ -284,8 +284,11 @@ def make_handler(call, policy, token, links=None, root=paths.REPO, environ=os.en
             self.send_header("Content-Security-Policy",
                              "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; "
                              "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                self.log_message("client disconnected before the response finished")
 
         def _refused(self, api):
             if self.headers.get("Host") not in hosts:
@@ -426,6 +429,11 @@ def make_handler(call, policy, token, links=None, root=paths.REPO, environ=os.en
             parts = [part for part in path.split("/") if part][1:]
             try:
                 if parts == ["runs"]:
+                    if body.get("mode") == "interactive":
+                        handle = call(lambda client: runs.start_interactive(
+                            client, body.get("repo"), body.get("workspace"), body.get("request_id"), body.get("title"),
+                            settings_root=root, settings_environ=environ))
+                        return self._send(HTTPStatus.OK, {"run_id": handle.id})
                     task = (body.get("task") or "").strip()
                     if not task:
                         return self._send(HTTPStatus.BAD_REQUEST, {"error": "a task is required"})
@@ -439,6 +447,10 @@ def make_handler(call, policy, token, links=None, root=paths.REPO, environ=os.en
                     return self._send(HTTPStatus.OK, {"run_id": handle.id})
                 if parts == ["repos", "editor"]:
                     return self._edit_repository(body)
+                if (len(parts) == 3 and parts[0] == "runs" and RUN_ID.match(parts[1])
+                        and parts[2] in ("close-session", "resume-session")):
+                    call(lambda client: runs.control_interactive(client, parts[1], parts[2].split("-")[0]))
+                    return self._send(HTTPStatus.OK, {"accepted": True})
                 if len(parts) == 3 and parts[0] == "runs" and RUN_ID.match(parts[1]) and parts[2] == "answer":
                     answer = {key: value for key, value in body.items() if key in ANSWER_KEYS}
                     if not answer.get("stop"):
@@ -608,7 +620,8 @@ def make_handler(call, policy, token, links=None, root=paths.REPO, environ=os.en
             if status is None and (execution is None or unreadable is None):
                 return HTTPStatus.NOT_FOUND, {"error": "no run %r" % run_id}
             removal = None
-            if execution and execution["execution"] != "RUNNING" and not unreadable:
+            interactive = (execution or {}).get("mode") == "interactive"
+            if execution and execution["execution"] != "RUNNING" and not unreadable and not interactive:
                 removal = call(lambda client: runs.removal(client, run_id))
             # A run whose worker is down is still shown, from its listing: what blocks it is the point.
             status = status or {"state": {}, "stop": None, "lines": [], "timeline": [], "queue": None}
@@ -618,7 +631,7 @@ def make_handler(call, policy, token, links=None, root=paths.REPO, environ=os.en
                                        None if unreadable else status, health)
             status["view"]["agent_prompt"] = agent_prompt(status["view"])
             status["view"]["reply"] = None if unreadable else role_reply(status, terminal.run_dir(run_id))
-            status["view"]["kept"] = not unreadable and runs.not_kept(execution, status, removal) is None
+            status["view"]["kept"] = not interactive and not unreadable and runs.not_kept(execution, status, removal) is None
             status["view"]["cleanup"] = None if unreadable else runs.cleanup(execution, status, removal)
             if status["view"]["kept"]:
                 # What its Worktrees view is opened on: the repository as the worktree view takes it again.

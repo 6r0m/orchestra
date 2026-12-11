@@ -451,8 +451,11 @@ export async function showTerminalHistory(query) {
 // or closes holds until the next change. A terminal with no socket is connected again while its role is at
 // work — its turn has begun, on a worker that may have restarted since — and once whenever the run moves
 // on, for a turn shorter than the time between two reads.
-export function updateTerminals({ open, shown, working, since }) {
-  if (run && !open) run.closed = true;
+export function updateTerminals({ open, shown, working, since, interactive = false }) {
+  if (run) {
+    run.interactive = interactive;
+    if (!open) run.closed = true;
+  }
   active = open && !run?.closed;
   if (run && !open) {
     cache.close(run.id);
@@ -469,6 +472,7 @@ export function updateTerminals({ open, shown, working, since }) {
     }
   }
   for (const role of ROLES) {
+    if (interactive && role !== "engineer") continue;
     // Warm the other role before its next turn, without opening its panel or taking focus.
     if (active) make(role);
     const entry = terminals[role];
@@ -573,6 +577,7 @@ function say(role, entry) {
     : entry.catchingUp || remaining > WRITE_CHUNK * 4
       ? "catching up terminal output… " + Math.max(1, Math.ceil(remaining / 1048576)).toLocaleString() + "\u00a0MB remaining"
     : entry.live && active ? "live: Esc interrupts it, and typing reaches it"
+    : active && run?.interactive ? "recorded; session terminal is offline"
     : active ? "recorded, until its next turn" : "recorded";
   if (cache.issue()) text += " · " + cache.issue();
   if ($("state-" + role).textContent !== text) $("state-" + role).textContent = text;

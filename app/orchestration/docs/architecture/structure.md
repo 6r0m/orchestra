@@ -9,6 +9,8 @@ do so deterministically, so Temporal can replay the decision and reach the same 
 
 - `workflow` — the run: the steps of its flow in order — each work stage, the review that judges it and the operator's approval where the flow schedules one — the stops and their named answers, the final gate and the reopening of a change it sends back, what a Stop does to it, and the `status` query — which also says what the run is doing now, since when, and which queues it needs. Beside it, three short workflows that reach a target host's git for a client, because only a workflow can start an activity: a run's change read for review, a repository's worktrees, and the removal of what a closed run kept.
 - `routing` — which stop a verdict asks for and where it sends the run: two pure functions with no dependencies at all.
+- `interactive` holds the conversation reference and dispatches the operator's Open, Resume and Close
+  through the session's target activity queue.
 
 ## Does not own
 
@@ -25,6 +27,7 @@ architect's verdict routes (D4), and the architect runs in
 |---|---|
 | `workflow.py` | one run's execution: its flow's stages, stops, answers, the final gate or its `DONE` end, the status query |
 | `routing.py` | which gate a verdict asks for and where it sends the run — no dependencies |
+| `interactive.py` | Interactive session lifecycle and controls |
 
 ## Relationships
 
@@ -40,6 +43,12 @@ expressed in, and the rules of the flow a run is handed — checked again when t
 
 Through an activity name and its payload: every effect. This package names the activity and
 the queue; what the activity does is the other side's.
+
+Each Interactive execution owns one recorded native conversation. A short startup activity
+returns the provider reference and terminal deadline. The workflow waits for an operator update or
+the deadline. It dispatches only one startup or cleanup operation at a time. Resume targets the
+stored conversation. A failed operation stays visible on its execution, so the operator can retry
+an applicable control. The worker's separate deadline and containment apply during a Temporal outage.
 
 ## Invariants
 

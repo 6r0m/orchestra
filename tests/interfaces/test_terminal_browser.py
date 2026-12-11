@@ -22,7 +22,7 @@ class SnapshotCompatibility(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "the browser module requires Node")
 class TerminalStream(unittest.TestCase):
-    def exercise(self, streaming, recorded=False, cache=False, warm=False):
+    def exercise(self, streaming, recorded=False, cache=False, warm=False, interactive=False):
         path = Path(__file__).resolve().parents[2] / "app/interfaces/workbench/static/terminals.js"
         script = r"""
 import fs from 'node:fs';
@@ -100,6 +100,15 @@ await module.link(async name=>{
 });
 await module.evaluate();
 const api=module.namespace;
+if(process.env.INTERACTIVE==='1'){
+  api.showTerminals('operator-session','windows');
+  api.updateTerminals({open:true,shown:'engineer',working:'engineer',interactive:true});
+  const engineer=sockets.find(s=>s.url.endsWith('/engineer'));
+  engineer.onmessage({data:JSON.stringify({live:false,replay:0})});
+  assert.match($('state-engineer').textContent,/terminal is offline/);
+  assert.equal(sockets.length,1,'an Interactive session opens only the engineer terminal');
+  process.exit(0);
+}
 if(process.env.WARM==='1'){
   api.noteTerminalRuns([]);
   for(let n=0;n<4;n++)await new Promise(r=>setImmediate(r));
@@ -222,7 +231,8 @@ console.log('large replay, live output, confirmed reconnect and input: PASS');
                                  "-e", script, path.as_uri()], env=dict(os.environ, STREAM="1" if streaming else "0",
                                                                      RECORDED="1" if recorded else "0",
                                                                      CACHE="1" if cache else "0",
-                                                                     WARM="1" if warm else "0"),
+                                                                     WARM="1" if warm else "0",
+                                                                     INTERACTIVE="1" if interactive else "0"),
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -240,3 +250,6 @@ console.log('large replay, live output, confirmed reconnect and input: PASS');
 
     def test_unopened_role_is_already_parsed_when_the_workflow_switches_roles(self):
         self.exercise(True, warm=True)
+
+    def test_an_offline_interactive_terminal_explains_its_state_without_warming_an_architect(self):
+        self.exercise(True, interactive=True)

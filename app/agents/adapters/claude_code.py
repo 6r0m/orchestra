@@ -206,9 +206,10 @@ def _hook(sink):
     return " ".join('"%s"' % part if index < 3 else part for index, part in enumerate(sink))
 
 
-def wire(argv, events, sink):
+def wire(argv, events, sink, startup=False):
     """Its hooks in its settings — the file it names, or its own — and its auto-compact on (`TURN_SETTINGS`)."""
-    hooks = {event: [{"hooks": [{"type": "command", "command": _hook(sink(event, "stdin"))}]}] for event in HOOKS}
+    labels = ("SessionStart",) if startup else HOOKS
+    hooks = {event: [{"hooks": [{"type": "command", "command": _hook(sink(event, "stdin"))}]}] for event in labels}
     hooks["Notification"] = [
         {"matcher": kind, "hooks": [{"type": "command", "command": _hook(sink("Notification", "stdin"))}]}
         for kind in DIALOGS]
@@ -223,6 +224,10 @@ def wire(argv, events, sink):
             json.dump(settings, fh)
         return argv
     return argv[:1] + ["--settings", json.dumps(dict(TURN_SETTINGS, hooks=hooks))] + argv[1:]
+
+
+def interactive(argv, prompt, events, sink):
+    return wire(argv, events, sink, startup=True) + ["--append-system-prompt", prompt], {}
 
 
 def halted(text, events):

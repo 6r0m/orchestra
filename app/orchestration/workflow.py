@@ -925,6 +925,10 @@ class WorktreeView:
 
     @workflow.run
     async def run(self, args):
+        if args.get("interactive_probe") == 1:
+            return await workflow.execute_activity(
+                "interactive_terminal", {"operation": "probe"}, task_queue=args["queue"],
+                schedule_to_close_timeout=timedelta(seconds=10), retry_policy=ONCE)
         if args.get("protocol_probe") == landing.VERSION:
             return dict({"merge_version": landing.VERSION, 'closeout_version': closeout.VERSION},
                         **({"merge_preference_version": 1} if args.get("merge_preference_probe") == 1 else {}))

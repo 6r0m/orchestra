@@ -9,6 +9,7 @@ defines the `orchestrate` command used in this guide.
 - [First run](#first-run)
 - [Workbench service](#the-workbench) and [stack controls](#the-stack)
 - [Workbench views and decisions](#the-page), [Settings](#settings) and [optional team skills](#optional-team-skills)
+- [Interactive sessions](#interactive-sessions)
 - [Command-line examples](#the-command-line)
 - [Troubleshooting](#where-to-look-when-something-is-wrong), [tracing](#the-optional-trace) and [ports](#the-port)
 
@@ -152,6 +153,27 @@ Each run’s link opens its detail view and can be used in a new tab. The center
 rail opens the run list from any Workbench view. Roomy windows open the list automatically, and
 **Closed** starts expanded. On narrow screens **Run list** opens above the content and
 closes when you choose a run. The arrow in the list and Escape both hide it.
+
+### Interactive sessions
+
+Choose **New run → Interactive**, then select a repository. The optional existing worktree path
+must be a checkout of that repository and use the selected execution host's accessible paths.
+Use the terminal to give the agent its first task. Interactive uses the configured engineer
+profile and requires its native `architect` skill on the target host. Use that skill for read-only
+architectural judgment. The rest of the session is directed by the operator.
+
+Each start opens a separate conversation, including starts in the same checkout. Sequence use of
+the same subscription account across conversations. Use **Resume session** to reopen a managed
+conversation after its process ends or the worker restarts. Terminal history remains available
+through the existing history link. Resume needs a recorded conversation or a startup the worker
+can still verify. **Close session** ends the process and keeps the checkout and
+conversation. The session's live process uses the configured role time limit and can be resumed
+after expiry. Use Workbench controls to switch between managed conversations.
+
+An automated run's worktree belongs to that run. Interactive accepts operator-owned checkouts.
+Workbench and both applicable worker types must have Interactive support before startup.
+
+### Run controls
 
 In browsers with click-outside dismissal, clicking the dimmed page closes repository and skill pickers
 and a repository editor with no unsaved changes. Confirmations and refusal notices use their buttons

@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import threading
 import time
 
@@ -197,7 +198,86 @@ class Activities:
                 self.record_stop, self.record_answer, self.finish_trace, self.reconcile, self.reopen, self.merge,
                 self.discard,
                 self.worktree_view, self.review_diff, self.review_checkpoint, self.work_tree, self.adopt_todo_name,
-                self.validate_merge_choice]
+                self.validate_merge_choice, self.interactive_terminal]
+
+    @activity.defn
+    def interactive_terminal(self, args):
+        if args["operation"] == "probe":
+            return {"interactive_version": 1}
+        run_id = args["run_id"]
+        if not re.fullmatch(r"interactive-[0-9a-f]{32}", run_id):
+            raise ApplicationError("invalid interactive run identity", non_retryable=True)
+        try:
+            if args["operation"] == "close":
+                terminal.close_interactive(run_id)
+                basis = args.get("basis")
+                if basis:
+                    try:
+                        current = W.guard(basis["workspace"], basis["branch"])
+                    except (OSError, W.GitError):
+                        return {"detail": "Session closed. The checkout's Git state could not be verified."}
+                    if current != basis["guard"]:
+                        return {"detail": "Session closed. The branch, HEAD, merge state or index changed during it."}
+                return {}
+            if args["operation"] == "resume" and not args.get("session"):
+                return terminal.recover_interactive(run_id)
+            repo = args["repository"]
+            path = repo["path"]
+            selected = args.get("workspace") or path
+            if repo["target"] == "windows":
+                path, selected = (repos.windows_path(value) or value for value in (path, selected))
+            if not (os.path.isabs(path) and os.path.isabs(selected)):
+                raise repos.Refused("choose an absolute workspace path on the execution host")
+            workspace = os.path.realpath(selected, strict=True)
+            if args.get("basis") and not os.path.samefile(workspace, args["basis"]["workspace"]):
+                raise repos.Refused("the selected workspace now points to a different checkout")
+            top = W.git(workspace, "rev-parse", "--show-toplevel", timeout=10).stdout.strip()
+            common = [W.git(value, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=10).stdout.strip()
+                      for value in (path, workspace)]
+            if not os.path.samefile(workspace, top) or not os.path.samefile(*common):
+                raise repos.Refused("the selected workspace must be an existing checkout of this repository")
+            branch = W.git(workspace, "symbolic-ref", "--quiet", "--short", "HEAD", check=False, timeout=10)
+            if branch.returncode not in (0, 1):
+                raise repos.Refused("the selected checkout's branch could not be verified")
+            for candidate in {os.path.basename(workspace), branch.stdout.strip()}:
+                if re.fullmatch(r"[\w-]{1,160}-[0-9a-f]{8}", candidate):
+                    native = asyncio.run_coroutine_threadsafe(runs.execution(self._workflow_client, candidate),
+                                                             self._workflow_loop).result(10)
+                    if (native and native.get("mode") != "interactive") or candidate == branch.stdout.strip() == os.path.basename(workspace):
+                        raise repos.Refused("this checkout belongs to an automated run")
+            role = args["role"]
+            adapter = adapters.for_role(role)
+            skill = args["skill"]
+            if not any(self.holds_skill(folder) for folder in adapter.skill_folders(skill, workspace)):
+                raise repos.Refused("the architect skill is unavailable in this workspace or on its execution host")
+            trust.ensure(path, [adapters.kind_name(adapter)])
+            basis = {"workspace": workspace, "repo_path": path, "guard": W.guard(workspace, branch.stdout.strip()),
+                     "branch": branch.stdout.strip()}
+            private = T.Private()
+            try:
+                env, settings = agent_env({}), None
+                if hasattr(adapter, "configure"):
+                    env, settings = adapter.configure(adapters.view(role), env, None, private)
+                argv, _ = adapter.command(adapters.view(role), args.get("session"), settings)
+                executable = self.which(argv[0])
+                if not executable:
+                    raise repos.Refused("the configured engineer CLI is not installed on this host")
+                argv = adapter.host([executable, *argv[1:]])
+                if hasattr(adapter, "in_worktree"):
+                    argv = adapter.in_worktree(argv, workspace)
+                prompt = ("Follow repository instructions and match the operator's request. Research and explain from evidence. "
+                          f"Use the {skill} skill for read-only architectural judgment. Make focused changes when asked and verify them. "
+                          "Report results and gaps briefly. Leave Git staging, commits, merges and pushes to the operator.")
+                session, expires = terminal.open_interactive(run_id, argv, workspace, env, adapter, prompt,
+                                                             args.get("session"), args["timeout_seconds"], private.discard,
+                                                             basis=basis)
+            except BaseException:
+                private.discard()
+                raise
+            return dict(basis, session=session, expires=expires)
+        except (repos.Refused, W.GitError, OSError, TimeoutError, launch.ExecutorError, adapters.Refused,
+                subprocess.SubprocessError) as exc:
+            raise ApplicationError(str(exc), type="InteractiveRefusal", non_retryable=True) from None
 
     def client(self):
         if not self._resolved:

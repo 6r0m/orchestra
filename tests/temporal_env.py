@@ -32,6 +32,7 @@ from app.interfaces import cli  # noqa: E402
 from app.application import settings as S  # noqa: E402
 from app.foundation import policy as policy_mod  # noqa: E402
 from app.orchestration import workflow as WF  # noqa: E402
+from app.orchestration.interactive import InteractiveRun  # noqa: E402
 import cast  # noqa: E402
 
 # The scenarios' settings: the shipped ones as their cast plays them (`cast.py`), each stage bound to a test
@@ -90,7 +91,7 @@ def workflows():
     if os.environ.get("ORCHESTRA_WORKFLOW_UNDER_TEST") == "empty":
         import empty_workflow
         run_class = empty_workflow.EmptyRun
-    return [run_class, WF.WorktreeView, WF.ReviewDiff, WF.RemoveWorktree] + control_workflows.ALL
+    return [run_class, WF.WorktreeView, WF.ReviewDiff, WF.RemoveWorktree, InteractiveRun] + control_workflows.ALL
 
 
 def _unexpected(*args, **kwargs):

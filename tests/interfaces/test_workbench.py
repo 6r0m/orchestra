@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock
 import urllib.parse
 
 # The suite's own folder, reached from this concern's folder inside it, and the
@@ -425,6 +426,25 @@ class Calls(unittest.TestCase):
             calls.call(slow, timeout=0.2)
         self.assertFalse(finished.wait(3), "the page was told it failed, so the work must not go on to finish")
 
+    def test_browser_disconnect_does_not_turn_a_response_into_a_gateway_error(self):
+        handler = workbench.make_handler(None, E.SETTINGS, "fixture-token")
+        request = object.__new__(handler)
+        request.send_response = Mock()
+        request.send_header = Mock()
+        request.log_message = Mock()
+        request.end_headers = Mock()
+        request.wfile = Mock()
+        for endpoint, failure in ((request.end_headers, BrokenPipeError()),
+                                  (request.wfile.write, ConnectionResetError())):
+            with self.subTest(failure=type(failure).__name__):
+                endpoint.side_effect = failure
+                try:
+                    request._send(200, {})
+                finally:
+                    endpoint.side_effect = None
+        self.assertEqual(request.send_response.call_count, 2)
+        self.assertEqual(request.log_message.call_count, 2)
+
 
 class Access(unittest.TestCase):
     def test_the_api_needs_the_token_and_refuses_another_origin_or_host(self):
@@ -668,6 +688,16 @@ class View(unittest.TestCase):
 
     def listed(self, queue="orchestration", execution="RUNNING"):
         return {"run_id": "r", "execution": execution, "started": None, "closed": None, "task_queue": queue}
+
+    def test_interactive_terminal_health_and_workspace_are_reported_without_worktree_ownership(self):
+        execution = dict(self.listed(), mode="interactive")
+        status = {"state": {"mode": "interactive", "repo": "team/repo", "repo_path": "/repo",
+                            "workspace": "/repo/checkout", "target": "windows", "status": "LIVE"},
+                  "queue": "target:windows:local"}
+        view = runs.view(execution, status, self.READING)
+        self.assertEqual((view.get("mode"), view.get("workspace"), view["worktree"]),
+                         ("interactive", "/repo/checkout", None))
+        self.assertEqual(view["role"], "engineer")
 
     def test_sidebar_can_distinguish_repositories_with_the_same_name(self):
         for path, shown in ((r"E:\one\cache", "/mnt/e/one/cache"), ("/other/cache", "/other/cache")):

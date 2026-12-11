@@ -30,6 +30,7 @@ from app.foundation import paths
 from app.agents import terminal
 from app.observability import telemetry
 from app.orchestration import workflow as WF
+from app.orchestration.interactive import InteractiveRun
 
 
 async def drain(workers, record):
@@ -85,7 +86,8 @@ async def main(target):
         if target == runs.WORKFLOW_HOST:
             workers.append(Worker(client, task_queue=P.workflow_queue(policy),
                                   graceful_shutdown_timeout=datetime.timedelta.max,
-                                  workflows=[WF.FeatureRun, WF.WorktreeView, WF.ReviewDiff, WF.RemoveWorktree]))
+                                  workflows=[WF.FeatureRun, WF.WorktreeView, WF.ReviewDiff, WF.RemoveWorktree,
+                                             InteractiveRun]))
         # Where its stages' settings go, which is where the sweep after its stop must look.
         print("worker for %s polling %s; activity slots %d; stage settings under %s" % (
             target, ", ".join(name for name, _ in stack.worker_queues(policy, target)), activity_slots, tempfile.gettempdir()),
@@ -93,6 +95,7 @@ async def main(target):
         stack.drain_ready(record, os.getpid())
         await asyncio.gather(*(worker.run() for worker in workers), drain(workers, record))
     finally:
+        terminal.close_interactive_terminals()
         for path in (record + ".ready", record + ".drain", record):
             try:
                 os.remove(path)

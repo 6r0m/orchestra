@@ -111,6 +111,18 @@ class Turns(unittest.TestCase):
         for ext in ("prompt", "out", "err", "events"):
             self.assertTrue(os.path.exists(os.path.join(logs, "build-e1-1.%s" % ext)), ext)
 
+    def test_interactive_process_expires_with_no_temporal_connection(self):
+        run_id = "interactive-" + uuid.uuid4().hex
+        self.addCleanup(shutil.rmtree, terminal.run_dir(run_id), True)
+        self.addCleanup(terminal.close_run, run_id)
+        adapter = adapters.load("claude-code")
+        argv = [shutil.which("claude"), "--session-id", str(uuid.uuid4())]
+        terminal.open_interactive(run_id, argv, self.worktree, os.environ, adapter,
+                                  "Operator-led work", None, 15, lambda: None)
+        term = terminal.get(run_id, "engineer")
+        self.assertTrue(term.live())
+        self.assertTrue(gone_within(term.agent.proc.pid, 30))
+
     def test_a_prompt_past_the_command_line_starts_once_its_long_part_is_attached(self):
         # An operator's note as long as an audit pasted whole: given whole, it is past what Windows takes.
         parts = [{"part": "instructions", "text": "complete this"},
@@ -499,10 +511,10 @@ OWNER = textwrap.dedent("""
     import os, sys, time, uuid
     sys.path[:0] = [%(pkg)r]
     from app.application import activities
-    from app.agents import terminal
+    from app.agents import adapters, terminal
     os.environ["PATH"] = %(bin)r + os.pathsep + os.environ["PATH"]
-    run_id, worktree, pid_file, uncontained = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "uncontained"
-    if uncontained:
+    run_id, worktree, pid_file, mode = sys.argv[1:]
+    if mode == "uncontained":
         # The control: the same descendant started outside any terminal's tree.
         import subprocess
         code = "import os, sys, time\\nopen(sys.argv[1], 'w').write(str(os.getpid()))\\ntime.sleep(600)\\n"
@@ -512,6 +524,14 @@ OWNER = textwrap.dedent("""
         subprocess.Popen([sys.executable, "-c", code, pid_file], **flags)
         while not os.path.exists(pid_file) or not open(pid_file).read():
             time.sleep(0.05)
+    elif mode == "interactive":
+        import shutil
+        adapter = adapters.load("claude-code")
+        argv = [shutil.which("claude"), "--session-id", str(uuid.uuid4())]
+        terminal.open_interactive(run_id, argv, worktree, activities.agent_env({}), adapter,
+                                  "Operator-led work", None, 60, lambda: None)
+        with open(pid_file, "w") as record:
+            record.write(str(terminal.get(run_id, "engineer").agent.proc.pid))
     else:
         terminal.run_turn(worktree, ["claude", "--session-id", str(uuid.uuid4())], terminal.run_dir(run_id),
                           "build-e1-1", "complete detach:" + pid_file, 60, activities.agent_env({}),
@@ -532,20 +552,30 @@ class OwnerDeath(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.work, True)
 
     def survives_owner_death(self, mode):
-        run_id = "test-terminal-%s" % uuid.uuid4().hex[:8]
+        run_id = "interactive-" + uuid.uuid4().hex if mode == "interactive" else "test-terminal-" + uuid.uuid4().hex[:8]
         self.addCleanup(shutil.rmtree, terminal.run_dir(run_id), True)
         pid_file = os.path.join(self.work, "%s.pid" % mode)
         owner = subprocess.Popen([sys.executable, "-c", OWNER % {"pkg": PKG, "bin": self.bin},
                                   run_id, self.work, pid_file, mode], stdout=subprocess.PIPE)
         self.assertEqual(owner.stdout.readline().strip(), b"ready")
+        if mode == "interactive":
+            self.assertTrue(launch.interactive_tree_exists("orchestra-" + run_id))
         pid = int(open(pid_file).read())
         self.addCleanup(force_kill, pid)
         owner.kill()
         owner.wait()
+        if mode == "interactive":
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and launch.interactive_tree_exists("orchestra-" + run_id):
+                time.sleep(.1)
+            self.assertFalse(launch.interactive_tree_exists("orchestra-" + run_id))
         return not gone_within(pid, 15)
 
     def test_a_worker_killed_with_a_live_terminal_leaves_nothing(self):
         self.assertFalse(self.survives_owner_death("contained"))
+
+    def test_worker_death_releases_the_named_interactive_tree(self):
+        self.assertFalse(self.survives_owner_death("interactive"))
 
     def test_control_a_descendant_outside_the_terminal_survives(self):
         self.assertTrue(self.survives_owner_death("uncontained"))
@@ -957,6 +987,55 @@ class Lifecycle(unittest.TestCase):
         term.agent = type("Agent", (), {"end": lambda self: ended.append(role), "returncode": lambda self: None,
                                         "write": lambda self, data: None, "pump": pump})()
         return ended
+
+    def test_interactive_close_waits_for_the_named_tree_to_disappear(self):
+        ended = self.live("engineer")
+        with mock.patch.object(launch, "interactive_tree_exists", side_effect=[True, False]) as proof:
+            terminal.close_interactive(self.run_id)
+        self.assertEqual(ended, ["engineer"])
+        self.assertEqual(proof.call_count, 2)
+        self.assertIsNone(terminal.get(self.run_id, "engineer"))
+
+    def test_interactive_close_refuses_if_the_tree_remains(self):
+        ended = self.live("engineer")
+        with (mock.patch.object(launch, "interactive_tree_exists", return_value=True),
+              mock.patch.object(launch, "GRACE_SECONDS", 0.01)):
+            with self.assertRaisesRegex(launch.ExecutorError, "has not been proven to exit"):
+                terminal.close_interactive(self.run_id)
+        self.assertEqual(ended, ["engineer"])
+
+    def test_interactive_close_cannot_treat_an_unreadable_tree_as_gone(self):
+        self.live("engineer")
+        with mock.patch.object(launch, "interactive_tree_exists", side_effect=launch.ExecutorError("unreadable")):
+            with self.assertRaisesRegex(launch.ExecutorError, "unreadable"):
+                terminal.close_interactive(self.run_id)
+
+    def test_terminal_record_keeps_emission_order_during_reads_and_reopen(self):
+        term = terminal.open_terminal(self.run_id, "engineer")
+        term.emit(b"start\n")
+        finished = threading.Event()
+        reading = threading.Event()
+
+        def replay():
+            while not finished.is_set():
+                with open(term.path, "rb") as record:
+                    record.read()
+                reading.set()
+
+        reader = threading.Thread(target=replay)
+        reader.start()
+        chunks = [f"{index:04d}\n".encode() for index in range(500)]
+        try:
+            self.assertTrue(reading.wait(5))
+            for chunk in chunks:
+                term.emit(chunk)
+        finally:
+            finished.set()
+            reader.join(5)
+        term.close()
+        term.emit(b"reopened\n")
+        with open(term.path, "rb") as record:
+            self.assertEqual(record.read(), b"start\n" + b"".join(chunks) + b"reopened\n")
 
     def test_merge_and_discard_start_with_no_agent_left(self):
         from fakes import FakeWorktrees
