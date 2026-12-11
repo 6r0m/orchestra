@@ -222,11 +222,14 @@ def view(listed, status, health):
     else:
         kind = "running"
     working = {} if closed or stop else (state.get("current") or {})
+    repo_path = state.get("repo_path")
+    if repo_path:
+        repo_path = repos.wsl_path(repo_path) or repo_path
     stack_hosts = {row["queue"]: row["host"] for row in health["queues"]}
     needed = [queue for queue in (listed.get("task_queue"), (status or {}).get("queue")) if queue in stack_hosts]
     draining = {part["name"] for part in health.get("components", []) if part["state"] == "draining"}
     return {"run_id": listed["run_id"], "execution": listed["execution"], "started": listed["started"],
-            "closed": listed["closed"], "goal": state.get("task"), "repo": state.get("repo"),
+            "closed": listed["closed"], "goal": state.get("task"), "repo": state.get("repo"), "repo_path": repo_path,
             **({"short_name": state["short_name"]} if state.get("short_name") else {}),
             "host": state.get("target"), "worktree": state.get("worktree_path"), "state": kind,
             "status": state.get("status"), "phase": state.get("phase"), "round": state.get("round"),

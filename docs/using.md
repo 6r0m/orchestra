@@ -139,8 +139,10 @@ down until another stack or Workbench start. Services are exposed on loopback on
 ## The page
 
 The Workbench shows the next run to review or open when work is active. Use **New run** beside
-**Stack** to start a task. The run list groups runs under **Needs attention**, **Running**, **Closed**
-and **Rejected**. Each row shows the task, repository, status and time. The run page shows its full
+**Stack** to start a task. The run list groups runs by repository within **Needs attention**, **Running**,
+**Closed** and **Rejected**. Repository groups follow their newest run, with newest runs first within
+each group. When the same repository name refers to different recorded paths, the group headings show
+those paths. Each row shows the task, status and time. The run page shows its full
 ID and worktree branch. A run ready to merge stays under **Needs attention** until you answer its
 final gate. When the list is hidden, the Runs link shows how many runs need attention.
 

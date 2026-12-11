@@ -2174,7 +2174,8 @@ WORKBENCH_HOME_STAND_IN = """(() => {
       return new Promise(resolve => { __home.releaseFlows = () => resolve(Response.json({flows: []})); });
     }
     if (path === '/api/runs') return Promise.resolve(__home.available
-      ? Response.json({runs: __home.runs, cursor: null}) : Response.json({error: 'reader unavailable'}, {status: 503}));
+      ? Response.json({runs: __home.runs, cursor: __home.cursor ?? null}) : Response.json({error: 'reader unavailable'}, {status: 503}));
+    if (path === '/api/runs?cursor=older') return Promise.resolve(Response.json({runs: __home.older, cursor: null}));
     if (path === '/api/health') return Promise.resolve(Response.json({components: ['temporal', 'wsl', 'windows']
       .map(name => ({name, state: !__home.healthy && name === 'wsl' ? 'down' : 'up', managed: true, startable: true,
         pid: name === 'windows' ? 123 : null, detail: name === 'windows' ? 'polls target:windows:fixture' : ''}))}));
@@ -2194,8 +2195,10 @@ def workbench_home(page):
         return page.value("document.getElementById('resting-state').dataset.state === 'idle'")
 
     def runs(change):
-        page.call("Runtime.evaluate", expression="(async () => { %s; await (await import('/rail.js')).refreshRuns(); })()" % change,
-                  awaitPromise=True)
+        reply = page.call("Runtime.evaluate", expression="(async () => { %s; await (await import('/rail.js')).refreshRuns(); })()" % change,
+                          awaitPromise=True)
+        if "exceptionDetails" in reply:
+            raise SystemExit(reply["result"].get("description", "run fixture refresh failed"))
 
     def centered_chevron(button):
         return page.value("""(() => {
@@ -2213,6 +2216,39 @@ def workbench_home(page):
          5, "the spacious window opening the run list and recent history")
     if not centered_chevron("runs-close"):
         raise SystemExit("the collapse arrow should be centered on the full-height sidebar edge")
+    runs("""
+      __home.original = __home.runs;
+      const { waiting, running, original } = __home;
+      __home.runs = [waiting, running, {...running, run_id: 'other', repo: 'tools/cache'},
+        {...running, run_id: 'again'}, {...waiting, run_id: 'prompt', agent_prompt: {kind: 'permission'}},
+        {run_id: 'unreadable', state: 'running', blocked_by: ['wsl']}, ...original,
+        {...original[0], run_id: 'plain-one', repo: 'cache', repo_path: '/first/cache'},
+        {...original[0], run_id: 'plain-two', repo: 'cache', repo_path: '/second/cache'},
+        {...original[1], run_id: 'other-rejected', repo: 'tools/cache'}];
+    """)
+    groups = page.value("""Object.fromEntries(['waiting', 'running', 'finished', 'rejected'].map(state => {
+      const list = document.getElementById('runs-' + state);
+      return [state, [...list.children].map(group => [
+        group.querySelector('h4')?.textContent ?? null,
+        [...group.querySelectorAll('.row')].map(row => row.dataset.run)])];
+    }))""")
+    if groups != {
+        "waiting": [["services/cache", ["ready-c0000000", "prompt"]]],
+        "running": [["services/cache", ["working-d0000000", "again"]], ["tools/cache", ["other"]],
+                    ["Repository unavailable", ["unreadable"]]],
+        "finished": [["services/cache", ["trim-cache-a0000000", "read-input-e0000000", "check-path-f0000000"]],
+                     ["cache", ["plain-one"]], ["cache", ["plain-two"]]],
+        "rejected": [["services/cache", ["refresh-ui-b0000000"]], ["tools/cache", ["other-rejected"]]],
+    }:
+        raise SystemExit("each lifecycle section must group its own runs by full repository ID and path")
+    if not page.value("document.getElementById('runs-finished').textContent.includes('/first/cache') && "
+                      "document.getElementById('runs-finished').textContent.includes('/second/cache')"):
+        raise SystemExit("groups with the same repository name must show which paths they refer to")
+    page.value("document.querySelector('[data-run=again]').focus()")
+    runs("__home.runs = __home.runs.map(run => run.run_id === 'again' ? {...run, state: 'waiting', stop: __home.waiting.stop} : run)")
+    if page.value("document.activeElement?.dataset.run") != "again":
+        raise SystemExit("a regrouped run must keep keyboard focus when it moves to another lifecycle section")
+    runs("__home.runs = __home.original")
     runs("__home.original = __home.runs; __home.runs = [...__home.runs, "
          "...Array.from({length: 7}, (_, i) => ({...__home.runs[0], run_id: 'recent-' + i}))]")
     if not page.value("""(() => {
@@ -2372,6 +2408,15 @@ def workbench_home(page):
                "document.getElementById('runs-close').click(); document.getElementById('runs-toggle').click(); true")
     if page.value("document.querySelector('#runs-finished .row').checkVisibility()"):
         raise SystemExit("reopening the rail should keep deliberately collapsed history closed")
+    runs("__home.older = [{...__home.runs[0], run_id: 'older-cache'}]; __home.cursor = 'older'")
+    page.value("document.getElementById('runs-older').click()")
+    wait(lambda: page.value("""(() => {
+      const recent = document.querySelector('[data-run=trim-cache-a0000000]');
+      const older = document.querySelector('[data-run=older-cache]');
+      return recent && older && recent.closest('ul') === older.closest('ul') &&
+        !!(recent.compareDocumentPosition(older) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+        document.getElementById('runs-older').hidden;
+    })()"""), 5, "older history joining the existing repository group after recent runs")
 
 
 WORKTREE_PICKER_STAND_IN = """(() => {

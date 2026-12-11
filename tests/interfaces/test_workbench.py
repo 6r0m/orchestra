@@ -669,6 +669,15 @@ class View(unittest.TestCase):
     def listed(self, queue="orchestration", execution="RUNNING"):
         return {"run_id": "r", "execution": execution, "started": None, "closed": None, "task_queue": queue}
 
+    def test_sidebar_can_distinguish_repositories_with_the_same_name(self):
+        for path, shown in ((r"E:\one\cache", "/mnt/e/one/cache"), ("/other/cache", "/other/cache")):
+            status = {"state": {"repo": "cache", "repo_path": path, "worktree_path": "/worktrees/run"}}
+            view = runs.view(self.listed(), status, self.READING)
+            self.assertEqual((view["repo"], view["repo_path"]), ("cache", shown))
+        view = runs.view(self.listed(), None, self.READING)
+        self.assertIsNone(view["repo"])
+        self.assertIsNone(view["repo_path"])
+
     def test_a_run_that_is_stopping_says_so_and_takes_no_answer(self):
         status = {"state": {"status": "STOPPING", "current": {"stage": "merge", "role": None, "since": "t"}},
                   "stop": None, "queue": "target:wsl:host"}

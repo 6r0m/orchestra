@@ -141,7 +141,7 @@ function render() {
     $(id + "-count").parentElement.classList.toggle("has-runs", runs.length > 0);
     const list = $(id);
     if (unchanged(list, runs)) continue;
-    list.replaceChildren(...runs.map(row));
+    list.replaceChildren(...byRepository(runs));
   }
   for (const link of document.querySelectorAll(".rail .row")) {
     if (link.dataset.run === selected) link.setAttribute("aria-current", "page");
@@ -155,6 +155,40 @@ function render() {
   title();
 }
 
+function byRepository(runs) {
+  const repositories = new Map();
+  for (const run of runs) {
+    const key = JSON.stringify([run.repo ?? null, run.repo_path ?? null]);
+    if (!repositories.has(key)) repositories.set(key, []);
+    repositories.get(key).push(run);
+  }
+  const names = new Map();
+  for (const [{ repo }] of repositories.values()) {
+    names.set(repo, (names.get(repo) || 0) + 1);
+  }
+  return Array.from(repositories.values(), (entries) => {
+    const { repo, repo_path: path } = entries[0];
+    const name = repo || "Repository unavailable";
+    const group = el("li");
+    const heading = el("div", null, "run-repository-heading");
+    const title = el("h4", name);
+    title.translate = !repo;
+    heading.append(title, el("span", entries.length, "count"));
+    group.append(heading);
+    const list = el("ul", null, "repository-runs");
+    const distinction = names.get(repo) > 1 ? path || "Path unavailable" : null;
+    if (distinction) {
+      const location = el("div", distinction, "run-repository-path");
+      location.translate = !path;
+      group.append(location);
+    }
+    list.setAttribute("aria-label", distinction ? `${name}, ${distinction}` : name);
+    list.replaceChildren(...entries.map(row));
+    group.append(list);
+    return group;
+  });
+}
+
 function row(run) {
   const said = headline(run);
   const link = el("a", null, "row");
@@ -165,14 +199,11 @@ function row(run) {
   const task = el("span", run.short_name || run.goal || "Untitled run", "row-task");
   task.title = task.textContent;
   if (run.short_name) task.translate = false;
-  const repo = el("span", run.repo || "Repository unavailable", "row-repo");
-  repo.translate = false;
-  repo.title = repo.textContent;
   const meta = el("span", null, "row-meta");
   meta.append(el("span", said.text, "row-what"));
   if (run.state === "closed" && run.closed) meta.append(clock(run.closed, "ago"));
   if (run.state !== "closed" && run.since) meta.append(clock(run.since));
-  link.append(task, repo, meta);
+  link.append(task, meta);
   const blocked = blockedBy(run);
   if (blocked.length) link.appendChild(el("span", "Blocked: " + blocked.join(", "), "row-blocked"));
   const updating = drainingBy(run);
