@@ -3,6 +3,7 @@
 # @ENVIRONMENT@ — this checkout and its uv-managed environment — into ~/.config/systemd/user.
 [Unit]
 Description=Orchestra Workbench, the operator console on 127.0.0.1
+Wants=orchestra-stack-init.service
 
 [Service]
 WorkingDirectory=@CHECKOUT@

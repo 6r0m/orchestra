@@ -382,9 +382,8 @@ still lands on a checkout.
   process its pid file names — Temporal lists a dead worker's polls for minutes. A
   worker stopped on purpose counts as stopped only once its process is proven gone,
   and then what its stages left on that host is swept at once (D20). One action
-  runs at a time, under a lock the kernel frees if its holder dies. A part runs from
-  its start to its stop and nothing else starts it: Temporal's containers come back
-  only when they fail, never with Docker at WSL's start. The checkout's
+  runs at a time, under a lock the kernel frees if its holder dies. Temporal's containers use a
+  failure-only restart policy. The checkout's
   own policy's stack manages all three parts; another policy's manages only its
   WSL worker, since Temporal is the deployment's and the Windows host runs only
   its own copy of a policy. The process mechanics are `workers.sh` and
@@ -402,8 +401,11 @@ still lands on a checkout.
   The Workbench is a systemd user service in WSL, `orchestra-workbench.service`: it
   starts whenever the distro does and comes back if it fails, runs with the
   operator's login PATH, which the workers it starts inherit, and is installed,
-  started and stopped only by the Makefile's `workbench-*` targets — never by
-  itself, `make up` or `make down`.
+  managed by the Makefile's `workbench-*` targets. Starting the installed Workbench also requests
+  `orchestra-stack-init.service`, a one-shot user unit that waits for Docker within a bounded
+  window and calls the CLI's stack start. The Workbench can serve while initialization runs or if
+  it fails. A manual stack stop after initialization holds until the next start request, including
+  a Workbench service start. Starting the systemd units creates no new Orchestra run.
 - **D24** **The worktree lifecycle and the final gate.** A run's worktree is
   created by the target's own git at `<worktree root>/<run-id>` on branch
   `<run-id>` from the base branch, linked the way that repository's own git

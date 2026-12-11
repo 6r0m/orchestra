@@ -8,6 +8,8 @@ Topology only: what a stage asks for, what a verdict means and what an answer do
 graph LR
     operator([operator]) -- "browser, 127.0.0.1" --> workbench[WSL systemd user service<br/>app/interfaces/workbench/ server.py + static/ page]
     operator -. "tests, automation, make" .-> cli[app/interfaces/cli.py]
+    workbench -- "systemd Wants" --> stackInit[WSL one-shot stack initialization]
+    stackInit -- "stack start" --> cli
     workbench -- "application/client.py" --> temporal[(Temporal server<br/>orchestration namespace)]
     cli -- "application/client.py: start · Update answer:&lt;stop-id&gt; · cancel · terminate · status query" --> temporal
     workbench -- "application/stack.py" --> scripts[workers.sh · workers.ps1]

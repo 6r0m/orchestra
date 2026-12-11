@@ -47,7 +47,7 @@ reload-windows: ## Drain and reload only the Windows worker
 	@$(V) -m app.interfaces.cli --stack reload windows
 
 # The Workbench is not part of the stack it controls: WSL's systemd starts it and keeps it running.
-workbench-install: ## Install the Workbench as a systemd user service in WSL, enabled and (re)started
+workbench-install: ## Install and enable the Workbench service, then start the Workbench and stack
 	@bash workers.sh workbench install
 
 workbench-uninstall: ## Stop the Workbench's service and remove it
@@ -59,7 +59,7 @@ workbench-start: ## Start the Workbench's service
 workbench-stop: ## Stop the Workbench's service; the stack it controls keeps running
 	@bash workers.sh workbench stop
 
-workbench-restart: ## Restart the Workbench's service, to load this checkout's code; the stack keeps running
+workbench-restart: ## Reload the Workbench service and start any missing stack components
 	@bash workers.sh workbench restart
 
 workbench-status: ## Show the Workbench's service

@@ -41,12 +41,10 @@ has its own credentials.
 
 ```bash
 make workbench-install
-make up
-make check
 ```
 
-Open `http://127.0.0.1:8390`. The WSL and Windows workers should both be up. Workbench installation,
-service lifetime and recovery are covered under [The Workbench](#the-workbench).
+Open `http://127.0.0.1:8390` and wait for **Stack** to show Temporal and both workers up. Workbench
+installation, service lifetime and recovery are covered under [The Workbench](#the-workbench).
 
 ### Configure the first task
 
@@ -99,8 +97,12 @@ starts it as you.
 make workbench-install    # render it for this checkout and its environment, enable it, start it
 ```
 
-From then on it starts whenever WSL does, comes back if it fails, and keeps serving
-`http://127.0.0.1:8390` while the stack is down. It keeps running after your last WSL terminal closes
+The Workbench starts with WSL and comes back if it fails. Starting its installed service also
+initializes the stack in the background. The page stays available while Docker and Temporal come up
+and the workers begin polling. **Stack** shows readiness. View startup results with
+`journalctl --user -u orchestra-stack-init.service -b`.
+
+The Workbench keeps running after your last WSL terminal closes
 only while lingering is on for your WSL user — `loginctl show-user "$USER" -p Linger` says `yes`;
 `sudo loginctl enable-linger "$USER"` turns it on, and the install warns while it is off.
 `make workbench-start`, `workbench-stop`, `workbench-status` and `workbench-uninstall` are for its own
@@ -131,9 +133,8 @@ make down       # stop both workers, then Temporal; its data stays, and the Work
 make restart    # the whole stack; one part: orchestrate --stack restart temporal|wsl|windows
 ```
 
-The stack runs from a start to a stop, like a service started by hand: it outlives the terminal that
-started it, a part that fails comes back, and after WSL restarts it is down until started again — only
-the Workbench comes back with WSL. Nothing is exposed beyond loopback.
+The stack outlives the terminal that started it. Once initialization finishes, `make down` leaves it
+down until another stack or Workbench start. Services are exposed on loopback only.
 
 ## The page
 

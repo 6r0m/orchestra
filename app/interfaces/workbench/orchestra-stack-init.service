@@ -1,0 +1,9 @@
+[Unit]
+Description=Initialize the Orchestra stack for the Workbench
+After=orchestra-workbench.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=@CHECKOUT@
+Environment="UV_PROJECT_ENVIRONMENT=@ENVIRONMENT@"
+ExecStart=/bin/bash -lc 'exec bash workers.sh workbench bootstrap'

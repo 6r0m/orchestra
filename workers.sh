@@ -2,10 +2,10 @@
 # The process mechanics of the Orchestra stack, one component at a time, for the stack owner
 # (app/application/stack.py), which orders them and proves each outcome: `make up|down|check`, the
 # command line and the Workbench all go through it. And the Workbench's own systemd user service,
-# which only the Make targets manage — the Workbench never manages itself.
+# which the Make targets manage, and its one-shot stack bootstrap.
 #   bash workers.sh temporal start|stop|status
 #   bash workers.sh wsl|windows start|stop|status|sweep|drain <name> [pid for status or sweep]
-#   bash workers.sh workbench install|uninstall|start|stop|restart|status
+#   bash workers.sh workbench install|uninstall|start|stop|restart|status|bootstrap
 # <name> is the worker's name on this machine (stack.worker_name): its pid file and log in
 # tmp/orchestration, and its systemd scope. ORCHESTRA_SETTINGS, when set, names the settings the WSL worker
 # runs.
@@ -14,13 +14,14 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNTIME="$HERE/tmp/orchestration"
 UNIT="orchestra-workbench.service"
+BOOT_UNIT="orchestra-stack-init.service"
 COMPONENT="${1:-}" ACTION="${2:-}" NAME="${3:-}" GONE="${4:-}"
 mkdir -p "$RUNTIME"
 
 usage() {
     echo "usage: bash workers.sh temporal start|stop|status" >&2
     echo "       bash workers.sh wsl|windows start|stop|status|sweep|drain <name> [pid]" >&2
-    echo "       bash workers.sh workbench install|uninstall|start|stop|restart|status" >&2
+    echo "       bash workers.sh workbench install|uninstall|start|stop|restart|status|bootstrap" >&2
     exit 2
 }
 
@@ -163,15 +164,16 @@ windows_worker() {
 }
 
 workbench_service() {
-    local units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    local units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" unit
     case "$ACTION" in
         install)
             environment
             uv --project "$HERE" sync --locked --quiet
             mkdir -p "$units"
-            # This checkout and its environment, which only this machine knows, are rendered in here.
-            sed -e "s|@CHECKOUT@|$HERE|g" -e "s|@ENVIRONMENT@|$UV_PROJECT_ENVIRONMENT|g" \
-                "$HERE/app/interfaces/workbench/$UNIT" >"$units/$UNIT"
+            for unit in "$UNIT" "$BOOT_UNIT"; do
+                sed -e "s|@CHECKOUT@|$HERE|g" -e "s|@ENVIRONMENT@|$UV_PROJECT_ENVIRONMENT|g" \
+                    "$HERE/app/interfaces/workbench/$unit" >"$units/$unit"
+            done
             systemctl --user daemon-reload
             # The user manager, and the Workbench with it, outlives the last WSL terminal only while lingering is on.
             if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != yes ]; then
@@ -184,8 +186,22 @@ workbench_service() {
             systemctl --user --no-pager --lines=0 status "$UNIT" ;;
         uninstall)
             systemctl --user disable --now "$UNIT" 2>/dev/null || true
-            rm -f "$units/$UNIT"
+            if [ -f "$units/$BOOT_UNIT" ]; then systemctl --user stop "$BOOT_UNIT"; fi
+            rm -f "$units/$UNIT" "$units/$BOOT_UNIT"
             systemctl --user daemon-reload ;;
+        bootstrap)
+            # The system Docker daemon can come up after the user manager at WSL boot.
+            if ! timeout --kill-after=2s 90s bash -c '
+                until timeout --foreground --kill-after=1s 5s docker info --format "{{.ServerVersion}}" >/dev/null 2>&1; do
+                    sleep 2
+                done
+            '; then
+                echo "Docker was not ready within 90 seconds; check the daemon and your Docker access." >&2
+                timeout --kill-after=1s 5s docker info --format '{{.ServerVersion}}' >&2 || true
+                return 1
+            fi
+            cd "$HERE"
+            exec uv --project "$HERE" run --locked --no-sync python -m app.interfaces.cli --stack start ;;
         start|stop|restart) systemctl --user "$ACTION" "$UNIT" ;;
         status) systemctl --user --no-pager status "$UNIT" ;;
         *) usage ;;
